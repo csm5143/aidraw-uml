@@ -1,0 +1,172 @@
+import { validateActivity } from './activity-spec'
+import { validateClassSpec } from './class-spec'
+import type { Candidate } from './compile'
+import { compileSequence } from './sequence-compile'
+import { validateSequenceSpec } from './sequence-spec'
+import { validateSpec } from './spec'
+import {
+  compileAiActivity,
+  compileAiClass,
+  compileAiComponent,
+  compileAiDeployment,
+  compileAiPackage,
+  compileAiObject,
+  compileAiCommunication,
+  compileAiComposite,
+  compileAiProfile,
+  compileAiState,
+  compileAiUseCases,
+} from './ai-draft-layout'
+import { stateSpecSchema, validateStateSpec } from './state-spec'
+import { measureAiRoutes } from './ai-route-checks'
+import { validateComponentDraft } from './component-draft'
+import { validateDeploymentDraft } from './deployment-draft'
+import { validatePackageDraft } from './package-draft'
+import { validateObjectDraft } from './object-draft'
+import { validateCommunicationDraft } from './communication-draft'
+import { validateProfileDraft } from './profile-draft'
+import { validateCompositeDraft } from './composite-draft'
+
+export const AI_DIAGRAM_KINDS = [
+  'usecase',
+  'activity',
+  'class',
+  'state',
+  'sequence',
+  'component',
+  'deployment',
+  'package',
+  'object',
+  'communication',
+  'composite',
+  'profile',
+] as const
+export type AiDiagramKind = (typeof AI_DIAGRAM_KINDS)[number]
+
+const compilers = {
+  usecase: compileAiUseCases,
+  activity: compileAiActivity,
+  class: compileAiClass,
+  state: compileAiState,
+  sequence: compileSequence,
+  component: compileAiComponent,
+  deployment: compileAiDeployment,
+  package: compileAiPackage,
+  object: compileAiObject,
+  communication: compileAiCommunication,
+  composite: compileAiComposite,
+  profile: compileAiProfile,
+}
+
+export function compileAiDraft(kind: AiDiagramKind, spec: unknown): Candidate {
+  const candidate = compilers[kind](kind === 'state' ? validateAiDraft('state', spec) : spec)
+  const routes = measureAiRoutes(candidate.document)
+  const warnings = [...candidate.warnings]
+  if (routes.overlap > 0) warnings.push('部分连线共用一段路径，可在画布上调整折点。')
+  if (routes.closeParallel >= 24) warnings.push('部分平行线间距较小，请核对对应分支。')
+  if (routes.crossings > 0) warnings.push(`有 ${routes.crossings} 处线间交叉，请核对分支去向。`)
+  if (kind === 'class') {
+    const associations = candidate.document.edges.filter((edge) => edge.kind === 'association')
+    const pairs = associations.map(({ source, target }) => JSON.stringify([source, target].sort()))
+    if (new Set(pairs).size !== pairs.length)
+      warnings.push('有同一对类之间的多条关联，请核对是否表达不同业务。')
+  }
+  return { ...candidate, warnings }
+}
+
+function unique<T>(items: T[], signature: (item: T) => string) {
+  const seen = new Set<string>()
+  return items.filter((item) => {
+    const key = signature(item)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+export function validateAiDraft(kind: AiDiagramKind, input: unknown) {
+  switch (kind) {
+    case 'profile':
+      return validateProfileDraft(input)
+    case 'composite':
+      return validateCompositeDraft(input)
+    case 'communication':
+      return validateCommunicationDraft(input)
+    case 'object':
+      return validateObjectDraft(input)
+    case 'package':
+      return validatePackageDraft(input)
+    case 'deployment':
+      return validateDeploymentDraft(input)
+    case 'component':
+      return validateComponentDraft(input)
+    case 'usecase': {
+      const spec = validateSpec(input)
+      return {
+        ...spec,
+        relations: unique(spec.relations, ({ kind, source, target }) =>
+          JSON.stringify([kind, source, target]),
+        ),
+      }
+    }
+    case 'class': {
+      const spec = validateClassSpec(input)
+      const relations = unique(spec.relations, (edge) => {
+        const {
+          kind,
+          source,
+          target,
+          sourceRole,
+          targetRole,
+          sourceMultiplicity,
+          targetMultiplicity,
+          wholeEnd,
+          label,
+        } = edge
+        const left = [source, sourceRole, sourceMultiplicity]
+        const right = [target, targetRole, targetMultiplicity]
+        const ends = kind === 'association' && source > target ? [right, left] : [left, right]
+        return JSON.stringify([kind, ends, wholeEnd, label || ''])
+      })
+      return { ...spec, relations }
+    }
+    case 'state': {
+      const parsed = stateSpecSchema.safeParse(input)
+      if (!parsed.success) return validateStateSpec(input)
+      const transitions = unique(parsed.data.transitions, ({ source, target, trigger, guard, effect }) =>
+        JSON.stringify([source, target, trigger, guard, effect]),
+      )
+      const attached = new Set(transitions.flatMap(({ source, target }) => [source, target]))
+      const spec = validateStateSpec({
+        ...parsed.data,
+        states: parsed.data.states.filter((node) => node.kind !== 'stateFinal' || attached.has(node.id)),
+        transitions,
+      })
+      const reached = new Set([spec.states.find((node) => node.kind === 'stateInitial')!.id])
+      for (const id of reached)
+        for (const transition of spec.transitions) {
+          if (transition.source === id) reached.add(transition.target)
+        }
+      const missing = spec.states.filter((node) => !reached.has(node.id))
+      if (missing.length)
+        throw Error(
+          `这些状态必须从初始节点可达：${missing.map((node) => ('name' in node && node.name) || node.id).join('、')}。`,
+        )
+      return spec
+    }
+    case 'sequence':
+      return validateSequenceSpec(input)
+    case 'activity': {
+      const result = validateActivity(input)
+      if (!result.spec) {
+        throw Error(
+          result.problems
+            .slice(0, 3)
+            .map(({ field, message }) => `${field} ${message}`)
+            .join('；'),
+        )
+      }
+      return result.spec
+    }
+  }
+}

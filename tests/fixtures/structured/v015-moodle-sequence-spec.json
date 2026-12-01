@@ -1,0 +1,50 @@
+{
+  "specVersion": 1,
+  "diagramType": "sequence",
+  "title": "Moodle 测验答题与重试 · 时序图",
+  "lifelines": [
+    { "id": "student", "name": "学生" },
+    { "id": "page", "name": "测验页面" },
+    { "id": "quiz", "name": "测验服务" },
+    { "id": "grader", "name": "评分组件" }
+  ],
+  "steps": [
+    { "type": "message", "kind": "sync", "source": "student", "target": "page", "label": "开启本次测验" },
+    { "type": "message", "kind": "sync", "source": "page", "target": "quiz", "label": "读取题目和作答记录" },
+    { "type": "message", "kind": "reply", "source": "quiz", "target": "page", "label": "返回题目与已保存答案" },
+    { "type": "message", "kind": "sync", "source": "student", "target": "page", "label": "提交答案并点击检查" },
+    { "type": "message", "kind": "sync", "source": "page", "target": "grader", "label": "检查当前答案" },
+    {
+      "type": "fragment", "operator": "alt", "operands": [
+        { "guard": "答案正确", "messages": [
+          { "type": "message", "kind": "reply", "source": "grader", "target": "page", "label": "返回正确反馈" }
+        ] },
+        { "guard": "答案错误", "messages": [
+          { "type": "message", "kind": "reply", "source": "grader", "target": "page", "label": "返回错误反馈与提示" },
+          { "type": "message", "kind": "reply", "source": "page", "target": "student", "label": "显示提示和剩余尝试机会" }
+        ] }
+      ]
+    },
+    {
+      "type": "fragment", "operator": "loop", "operands": [
+        { "guard": "答错且仍有重试机会，学生选择再试", "messages": [
+          { "type": "message", "kind": "sync", "source": "student", "target": "page", "label": "修改答案并重新检查" },
+          { "type": "message", "kind": "sync", "source": "page", "target": "grader", "label": "重新评分" },
+          { "type": "message", "kind": "sync", "source": "grader", "target": "grader", "label": "记录本次尝试与扣分" },
+          { "type": "message", "kind": "reply", "source": "grader", "target": "page", "label": "返回最新反馈" }
+        ] }
+      ]
+    },
+    { "type": "message", "kind": "sync", "source": "student", "target": "page", "label": "提交全部答案并结束" },
+    { "type": "message", "kind": "sync", "source": "page", "target": "quiz", "label": "保存答案并关闭作答" },
+    {
+      "type": "fragment", "operator": "opt", "operands": [
+        { "guard": "教师配置为提交后可立即回顾", "messages": [
+          { "type": "message", "kind": "reply", "source": "quiz", "target": "page", "label": "返回允许展示的回顾内容" },
+          { "type": "message", "kind": "reply", "source": "page", "target": "student", "label": "显示本次回顾" }
+        ] }
+      ]
+    }
+  ],
+  "assumptions": ["启用互动多次尝试。页面、测验服务和评分组件是课设建模中的职责划分。"]
+}

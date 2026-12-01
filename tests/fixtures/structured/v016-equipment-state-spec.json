@@ -1,0 +1,33 @@
+{
+  "specVersion": 1,
+  "diagramType": "state",
+  "title": "实验室设备借用单 · 状态图",
+  "states": [
+    { "id": "start", "kind": "stateInitial" },
+    { "id": "review", "kind": "state", "name": "待审批" },
+    { "id": "pickup", "kind": "state", "name": "待领取" },
+    { "id": "rejected", "kind": "state", "name": "已驳回" },
+    { "id": "loaned", "kind": "state", "name": "借用中", "entry": "记录借出时间与设备状态" },
+    { "id": "overdue", "kind": "state", "name": "已逾期" },
+    { "id": "exception", "kind": "state", "name": "异常处理中", "do": "核实书面说明并认定责任" },
+    { "id": "returned", "kind": "state", "name": "已归还" },
+    { "id": "resolved", "kind": "state", "name": "异常已结案" },
+    { "id": "end", "kind": "stateFinal" }
+  ],
+  "transitions": [
+    { "source": "start", "target": "review", "effect": "建立借用记录" },
+    { "source": "review", "target": "pickup", "trigger": "教师审核", "guard": "同意" },
+    { "source": "pickup", "target": "loaned", "trigger": "核验并借出" },
+    { "source": "loaned", "target": "returned", "trigger": "归还验收", "guard": "设备与配件正常", "effect": "销账" },
+    { "source": "review", "target": "rejected", "trigger": "教师审核", "guard": "不同意" },
+    { "source": "loaned", "target": "overdue", "trigger": "超过约定归还日期" },
+    { "source": "loaned", "target": "exception", "trigger": "报告损坏或丢失" },
+    { "source": "overdue", "target": "returned", "trigger": "补办归还", "guard": "验收正常", "effect": "登记逾期并销账" },
+    { "source": "overdue", "target": "exception", "trigger": "补办归还", "guard": "验收异常" },
+    { "source": "exception", "target": "resolved", "trigger": "收到责任认定", "effect": "保存处理结论" },
+    { "source": "rejected", "target": "end" },
+    { "source": "returned", "target": "end" },
+    { "source": "resolved", "target": "end" }
+  ],
+  "assumptions": ["待审批、已逾期和异常结案是为表达借用单生命周期而划分的状态。"]
+}

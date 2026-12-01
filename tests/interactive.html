@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><title>v0.2 画布交互验收</title
+  ><style>
+    #pointer {
+      position: fixed;
+      bottom: 10px;
+      right: 15px;
+      max-width: 420px;
+      font: 10px monospace;
+      z-index: 100;
+      pointer-events: none;
+    }
+    body {
+      margin: 0;
+      font: 13px system-ui;
+      color: #222;
+    }
+    header {
+      padding: 10px;
+      background: #f3f0fb;
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      flex-wrap: wrap;
+    }
+    button,
+    select {
+      padding: 6px;
+    }
+    #canvas {
+      height: 650px;
+      margin: 12px;
+      border: 1px solid #ddd;
+    }
+    #message {
+      min-height: 24px;
+      margin: 0 15px;
+      color: #925533;
+    }
+    pre {
+      white-space: pre-wrap;
+      font: 12px monospace;
+      margin: 15px;
+    }
+    label {
+      display: flex;
+      gap: 5px;
+      align-items: center;
+    }
+  </style>
+  <header>
+    <strong>仅测试，不保存图纸</strong
+    ><label
+      >样本<select id="suite" aria-label="测试样本">
+        <option value="connections">连接与路径</option>
+        <option value="bank">银行边界</option>
+        <option value="nested">嵌套与逆序节点</option>
+      </select></label
+    ><label
+      >缩放<select id="zoom" aria-label="测试缩放">
+        <option value="0.5">50%</option>
+        <option value="1" selected>100%</option>
+        <option value="2">200%</option>
+      </select></label
+    ><label
+      >新线<select id="relation" aria-label="测试关系">
+        <option value="association">关联</option>
+        <option value="include">包含</option>
+        <option value="extend">扩展</option>
+        <option value="generalization">泛化</option>
+      </select></label
+    ><label
+      >选中线路径<select id="routing" aria-label="测试路径">
+        <option value="straight">直线</option>
+        <option value="orthogonal">自动折线</option>
+        <option value="manual">手动</option>
+      </select></label
+    ><button id="undo">撤销</button><button id="redo">重做</button><button id="reverse">交换方向</button
+    ><button id="reset-path">重置路径</button><button id="pan">平移画布</button
+    ><button id="lock">切换锁定</button><button id="delete">删除</button><button id="reset">重置样本</button>
+  </header>
+  <p id="message" role="status"></p>
+  <output id="pointer" aria-label="指针坐标"></output>
+  <div id="canvas" aria-label="专项测试画布"></div>
+  <details open>
+    <summary>业务文档与选区（可展开检查）</summary>
+    <pre id="snapshot"></pre>
+    <pre id="trace"></pre>
+  </details>
+  <script type="module" src="/tests/interactive.js"></script>
+</html>

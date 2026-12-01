@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <title>画布导航回归验收</title>
+  <style>
+    #canvas {
+      height: 520px;
+    }
+  </style>
+  <h1>画布导航回归验收</h1>
+  <div id="canvas"></div>
+  <pre id="results" role="status">运行中</pre>
+  <script type="module">
+    import { CanvasAdapter } from '/src/canvas/adapter.ts'
+    import { EditorEngine } from '/src/core/editor.ts'
+    import { campusSample } from '/src/core/samples.ts'
+    import '/src/ui/styles.css'
+
+    const host = document.querySelector('#canvas')
+    const output = document.querySelector('#results')
+    const engine = new EditorEngine(campusSample())
+    engine.setSelection(['browse'])
+    const snapshot = engine.getSnapshot()
+    const adapter = new CanvasAdapter(
+      host,
+      engine,
+      () => {},
+      () => {},
+      () => {},
+    )
+    const graph = adapter.graph
+    const node = host.querySelector('[data-cell-id="browse"]')
+    const verified = []
+    const check = (name, condition) => {
+      if (!condition) throw Error(name)
+      verified.push(name)
+    }
+    const mouse = (target, type, button, buttons, clientX, clientY) =>
+      target.dispatchEvent(
+        new MouseEvent(type, { button, buttons, clientX, clientY, bubbles: true, cancelable: true }),
+      )
+    try {
+      const rect = node.getBoundingClientRect()
+      const x = rect.left + rect.width / 2
+      const y = rect.top + rect.height / 2
+      const beforePan = graph.translate()
+      const cancelledDefault = !mouse(node, 'mousedown', 1, 4, x, y)
+      check(
+        '从图形上按下中键，禁用浏览器自动滚动',
+        cancelledDefault && host.classList.contains('canvas-middle-panning'),
+      )
+      mouse(window, 'mousemove', 0, 4, x + 48, y + 31)
+      const afterPan = graph.translate()
+      check('中键只平移画布', afterPan.tx === beforePan.tx + 48 && afterPan.ty === beforePan.ty + 31)
+      mouse(window, 'mouseup', 1, 0, x + 48, y + 31)
+      mouse(window, 'mousemove', 0, 0, x + 100, y + 100)
+      check(
+        '在画布外松开中键后结束平移',
+        graph.translate().tx === afterPan.tx && !host.classList.contains('canvas-middle-panning'),
+      )
+      check('平移保留图元、选择和撤销历史', engine.getSnapshot() === snapshot)
+
+      const origin = graph.clientToLocal({ x, y })
+      const beforeZoom = graph.zoom()
+      host.dispatchEvent(
+        new WheelEvent('wheel', { clientX: x, clientY: y, deltaY: -100, bubbles: true, cancelable: true }),
+      )
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      check('滚轮向上放大', graph.zoom() > beforeZoom)
+      const anchored = graph.clientToLocal({ x, y })
+      check('滚轮以指针位置为中心', Math.hypot(anchored.x - origin.x, anchored.y - origin.y) < 1)
+      check('缩放保留图纸和撤销历史', engine.getSnapshot() === snapshot)
+
+      mouse(host, 'mousedown', 1, 4, x, y)
+      window.dispatchEvent(new Event('blur'))
+      check('窗口失焦后恢复常规指针', !host.classList.contains('canvas-middle-panning'))
+
+      const dropPoint = { x: x + 100, y: y + 45 }
+      adapter.showPalettePreview('usecase', dropPoint)
+      const preview = host.querySelector('.canvas-drop-preview')
+      const ellipse = preview.querySelector('ellipse')
+      const outline = ellipse.getBoundingClientRect()
+      check(
+        '用例拖拽显示按画布比例缩放的椭圆轮廓',
+        Math.abs(outline.width - 142 * graph.zoom()) < 1 &&
+          Math.abs(outline.height - 62 * graph.zoom()) < 1 &&
+          !preview.querySelector('text'),
+      )
+      check('拖拽预览不进入图纸或撤销历史', engine.getSnapshot() === snapshot)
+      adapter.addNode('usecase', dropPoint, 'usecase')
+      adapter.clearPalettePreview()
+      const addedId = engine.getSnapshot().selection[0]
+      const placed = host.querySelector(`[data-cell-id="${addedId}"] ellipse`).getBoundingClientRect()
+      check(
+        '落下后与预览的位置和尺寸一致',
+        ['x', 'y', 'width', 'height'].every((key) => Math.abs(outline[key] - placed[key]) < 1),
+      )
+      engine.undo()
+      adapter.showPalettePreview('boundary', dropPoint)
+      check('系统边界预览为真实矩形', !!host.querySelector('.canvas-drop-preview rect[width="560"]'))
+      adapter.clearPalettePreview()
+      check(
+        '取消拖入移除预览且不创建图形',
+        !host.querySelector('.canvas-drop-preview') &&
+          engine.getSnapshot().document.nodes.length === snapshot.document.nodes.length,
+      )
+      output.textContent = `${verified.length} 项通过\n${verified.join('\n')}`
+    } catch (error) {
+      output.textContent = `失败 · ${error.message}\n已通过 ${verified.length} 项\n${verified.join('\n')}`
+    } finally {
+      adapter.destroy()
+    }
+  </script>
+</html>

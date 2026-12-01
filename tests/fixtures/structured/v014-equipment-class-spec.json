@@ -1,0 +1,235 @@
+{
+  "specVersion": 1,
+  "diagramType": "class",
+  "title": "实验室设备借还 · 类图",
+  "classifiers": [
+    {
+      "id": "c1",
+      "kind": "class",
+      "name": "借用人",
+      "attributes": [
+        {
+          "name": "编号",
+          "type": "String",
+          "visibility": "-"
+        },
+        {
+          "name": "姓名",
+          "type": "String",
+          "visibility": "-"
+        }
+      ],
+      "operations": [
+        {
+          "name": "提交申请",
+          "parameters": "设备编号: String",
+          "type": "借用申请",
+          "visibility": "+"
+        }
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "class",
+      "name": "借用申请",
+      "attributes": [
+        {
+          "name": "事由",
+          "type": "String",
+          "visibility": "-"
+        },
+        {
+          "name": "预计归还",
+          "type": "DateTime",
+          "visibility": "-"
+        },
+        {
+          "name": "审批结果",
+          "type": "审批状态",
+          "visibility": "-"
+        }
+      ],
+      "operations": [
+        {
+          "name": "记录审批",
+          "parameters": "结果: 审批状态",
+          "type": "void",
+          "visibility": "+"
+        }
+      ]
+    },
+    {
+      "id": "c3",
+      "kind": "class",
+      "name": "指导教师",
+      "attributes": [
+        {
+          "name": "工号",
+          "type": "String",
+          "visibility": "-"
+        }
+      ],
+      "operations": [
+        {
+          "name": "审核借用",
+          "parameters": "申请: 借用申请",
+          "type": "审批状态",
+          "visibility": "+"
+        }
+      ]
+    },
+    {
+      "id": "c4",
+      "kind": "class",
+      "name": "归还验收",
+      "attributes": [
+        {
+          "name": "实际归还",
+          "type": "DateTime",
+          "visibility": "-"
+        },
+        {
+          "name": "是否逾期",
+          "type": "Boolean",
+          "visibility": "-"
+        },
+        {
+          "name": "设备完好",
+          "type": "Boolean",
+          "visibility": "-"
+        }
+      ],
+      "operations": [
+        {
+          "name": "检查配件",
+          "parameters": "",
+          "type": "Boolean",
+          "visibility": "+"
+        }
+      ]
+    },
+    {
+      "id": "c5",
+      "kind": "class",
+      "name": "借还登记",
+      "attributes": [
+        {
+          "name": "借出时间",
+          "type": "DateTime",
+          "visibility": "-"
+        },
+        {
+          "name": "归还期限",
+          "type": "DateTime",
+          "visibility": "-"
+        }
+      ],
+      "operations": [
+        {
+          "name": "登记逾期",
+          "parameters": "",
+          "type": "void",
+          "visibility": "+"
+        },
+        {
+          "name": "销账",
+          "parameters": "",
+          "type": "void",
+          "visibility": "+"
+        }
+      ]
+    },
+    {
+      "id": "c6",
+      "kind": "class",
+      "name": "设备",
+      "attributes": [
+        {
+          "name": "资产编号",
+          "type": "String",
+          "visibility": "-"
+        },
+        {
+          "name": "配件",
+          "type": "List<String>",
+          "visibility": "-"
+        },
+        {
+          "name": "设备状态",
+          "type": "设备状态",
+          "visibility": "-"
+        }
+      ],
+      "operations": []
+    },
+    {
+      "id": "c7",
+      "kind": "class",
+      "name": "异常报告",
+      "attributes": [
+        {
+          "name": "书面说明",
+          "type": "String",
+          "visibility": "-"
+        },
+        {
+          "name": "责任认定",
+          "type": "String",
+          "visibility": "-"
+        }
+      ],
+      "operations": [
+        {
+          "name": "认定责任",
+          "parameters": "结论: String",
+          "type": "void",
+          "visibility": "+"
+        }
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "kind": "association",
+      "source": "c1",
+      "target": "c2",
+      "sourceMultiplicity": "1",
+      "targetMultiplicity": "0..*"
+    },
+    {
+      "kind": "association",
+      "source": "c3",
+      "target": "c2",
+      "sourceMultiplicity": "1",
+      "targetMultiplicity": "0..*"
+    },
+    {
+      "kind": "association",
+      "source": "c2",
+      "target": "c5",
+      "sourceMultiplicity": "1",
+      "targetMultiplicity": "0..1"
+    },
+    {
+      "kind": "association",
+      "source": "c4",
+      "target": "c5",
+      "sourceMultiplicity": "0..1",
+      "targetMultiplicity": "1"
+    },
+    {
+      "kind": "association",
+      "source": "c5",
+      "target": "c6",
+      "sourceMultiplicity": "0..*",
+      "targetMultiplicity": "1"
+    },
+    {
+      "kind": "association",
+      "source": "c5",
+      "target": "c7",
+      "sourceMultiplicity": "1",
+      "targetMultiplicity": "0..*"
+    }
+  ]
+}

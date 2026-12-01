@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>v0.10 流程清单回归</title>
+  </head>
+  <body style="overflow: auto; margin: 24px">
+    <h1>v0.10 流程清单回归</h1>
+    <pre id="result" style="white-space: pre-wrap">执行中…</pre>
+    <script type="module">
+      import '/src/ui/styles.css'
+      import { runPasteWorkflow } from './browser-v010.js'
+      const output = document.querySelector('#result')
+      try {
+        const passed = await runPasteWorkflow()
+        output.textContent = JSON.stringify({ status: 'passed', total: passed.length, passed }, null, 2)
+      } catch (e) {
+        output.textContent = JSON.stringify({ status: 'failed', error: e.message, stack: e.stack }, null, 2)
+      }
+    </script>
+  </body>
+</html>

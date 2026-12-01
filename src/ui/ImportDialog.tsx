@@ -1,0 +1,127 @@
+import { useEffect, useRef, useState } from 'react'
+import type { ImportPlan } from '../persistence/import'
+import { ImportCommittedError } from '../persistence/import'
+import { diagramDefinitions } from '../core/uml'
+
+export function ImportDialog({
+  plan,
+  count,
+  tabs,
+  commit,
+  close,
+}: {
+  plan: ImportPlan
+  count?: number
+  tabs?: number
+  commit: () => Promise<void>
+  close: () => void
+}) {
+  const [working, setWorking] = useState(false),
+    [committed, setCommitted] = useState(false),
+    [error, setError] = useState(''),
+    dialog = useRef<HTMLDivElement>(null)
+  const full = count !== undefined && count + plan.documents.length > 100
+  const tabsFull = plan.kind === 'single' && tabs !== undefined && tabs >= 5
+  useEffect(() => {
+    const prior = document.activeElement as HTMLElement
+    dialog.current?.querySelector<HTMLElement>('button')?.focus()
+    return () => prior?.focus()
+  }, [])
+  return (
+    <div
+      className="modal-backdrop"
+      onKeyDown={(e) => {
+        e.stopPropagation()
+        if (e.key === 'Escape' && !working) {
+          e.preventDefault()
+          close()
+        }
+        if (e.key === 'Tab') {
+          const items = Array.from(
+              dialog.current!.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'),
+            ),
+            first = items[0],
+            last = items.at(-1)
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault()
+            last?.focus()
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault()
+            first?.focus()
+          }
+        }
+      }}
+    >
+      <div ref={dialog} className="modal import-dialog" role="dialog" aria-modal="true" aria-label="导入预检">
+        <div className="modal-heading">
+          <h2>导入图纸</h2>
+          <button className="button" disabled={working} onClick={close} aria-label="取消导入">
+            ×
+          </button>
+        </div>
+        <p className="subtle">
+          {plan.filename} · {(plan.bytes / 1024).toFixed(1)} KB
+        </p>
+        <p>将新增 {plan.documents.length} 张独立图纸，不覆盖已有图。</p>
+        {count !== undefined && (
+          <p className="subtle">
+            图纸库：{count} → {count + plan.documents.length} / 100（含回收站）
+          </p>
+        )}
+        <div className="import-list">
+          {plan.documents.map((d, i) => (
+            <div key={i}>
+              <strong>{d.title}</strong>
+              <span>
+                {diagramDefinitions[d.diagramType].name} · v{d.schemaVersion}
+              </span>
+              <small>
+                {d.nodes.length} 个图形 · {d.edges.length} 条关系
+              </small>
+            </div>
+          ))}
+        </div>
+        {full && (
+          <p role="alert" className="field-warning">
+            超过图纸库容量，请先处理容量后重试。
+          </p>
+        )}
+        {tabsFull && (
+          <p role="alert" className="field-warning">
+            请先关闭一个图纸标签再导入单图。
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="field-warning">
+            {error}
+          </p>
+        )}
+        <div className="modal-actions">
+          <button className="button" disabled={working} onClick={close}>
+            {committed ? '关闭' : '取消'}
+          </button>
+          <button
+            className="button primary"
+            disabled={working || full || tabsFull || committed}
+            onClick={async () => {
+              if (working) return
+              setWorking(true)
+              setError('')
+              try {
+                await commit()
+                close()
+              } catch (e) {
+                if (e instanceof ImportCommittedError) setCommitted(true)
+                setError(e instanceof Error ? e.message : '导入失败')
+              } finally {
+                setWorking(false)
+              }
+            }}
+          >
+            {working ? '正在导入…' : committed ? '已导入' : '确认导入'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

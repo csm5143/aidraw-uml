@@ -1,0 +1,382 @@
+{
+  "schemaVersion": 1,
+  "id": "bank-project",
+  "title": "银行应用",
+  "diagramType": "usecase",
+  "revision": 0,
+  "nodes": [
+    {
+      "id": "bank-system",
+      "kind": "boundary",
+      "label": "银行应用",
+      "x": 200,
+      "y": 35,
+      "width": 650,
+      "height": 780,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      }
+    },
+    {
+      "id": "user",
+      "kind": "actor",
+      "label": "用户",
+      "x": 45,
+      "y": 340,
+      "width": 70,
+      "height": 100,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      }
+    },
+    {
+      "id": "bank",
+      "kind": "actor",
+      "label": "银行",
+      "x": 935,
+      "y": 340,
+      "width": 70,
+      "height": 100,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      }
+    },
+    {
+      "id": "login",
+      "kind": "usecase",
+      "label": "登录",
+      "x": 80,
+      "y": 120,
+      "width": 142,
+      "height": 62,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      },
+      "parentId": "bank-system"
+    },
+    {
+      "id": "password",
+      "kind": "usecase",
+      "label": "验证密码",
+      "x": 400,
+      "y": 60,
+      "width": 142,
+      "height": 62,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      },
+      "parentId": "bank-system"
+    },
+    {
+      "id": "error",
+      "kind": "usecase",
+      "label": "提示登录错误",
+      "x": 400,
+      "y": 200,
+      "width": 142,
+      "height": 62,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      },
+      "parentId": "bank-system"
+    },
+    {
+      "id": "bill",
+      "kind": "usecase",
+      "label": "查看账单",
+      "x": 80,
+      "y": 280,
+      "width": 142,
+      "height": 62,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      },
+      "parentId": "bank-system"
+    },
+    {
+      "id": "transfer",
+      "kind": "usecase",
+      "label": "转账",
+      "x": 80,
+      "y": 425,
+      "width": 142,
+      "height": 62,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      },
+      "parentId": "bank-system"
+    },
+    {
+      "id": "balance",
+      "kind": "usecase",
+      "label": "验证资金充足",
+      "x": 400,
+      "y": 435,
+      "width": 142,
+      "height": 62,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      },
+      "parentId": "bank-system"
+    },
+    {
+      "id": "payment",
+      "kind": "usecase",
+      "label": "付款",
+      "x": 80,
+      "y": 570,
+      "width": 142,
+      "height": 62,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      },
+      "parentId": "bank-system"
+    },
+    {
+      "id": "debit",
+      "kind": "usecase",
+      "label": "储蓄卡支付",
+      "x": 30,
+      "y": 690,
+      "width": 142,
+      "height": 62,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      },
+      "parentId": "bank-system"
+    },
+    {
+      "id": "credit",
+      "kind": "usecase",
+      "label": "信用卡支付",
+      "x": 250,
+      "y": 690,
+      "width": 142,
+      "height": 62,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      },
+      "parentId": "bank-system"
+    }
+  ],
+  "edges": [
+    {
+      "id": "user-login",
+      "source": "user",
+      "target": "login",
+      "kind": "association",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    },
+    {
+      "id": "user-bill",
+      "source": "user",
+      "target": "bill",
+      "kind": "association",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    },
+    {
+      "id": "user-transfer",
+      "source": "user",
+      "target": "transfer",
+      "kind": "association",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    },
+    {
+      "id": "user-payment",
+      "source": "user",
+      "target": "payment",
+      "kind": "association",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    },
+    {
+      "id": "bank-bill",
+      "source": "bank",
+      "target": "bill",
+      "kind": "association",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    },
+    {
+      "id": "bank-transfer",
+      "source": "bank",
+      "target": "transfer",
+      "kind": "association",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    },
+    {
+      "id": "bank-payment",
+      "source": "bank",
+      "target": "payment",
+      "kind": "association",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    },
+    {
+      "id": "login-password",
+      "source": "login",
+      "target": "password",
+      "kind": "include",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    },
+    {
+      "id": "error-login",
+      "source": "error",
+      "target": "login",
+      "kind": "extend",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    },
+    {
+      "id": "transfer-balance",
+      "source": "transfer",
+      "target": "balance",
+      "kind": "include",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    },
+    {
+      "id": "payment-balance",
+      "source": "payment",
+      "target": "balance",
+      "kind": "include",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    },
+    {
+      "id": "debit-payment",
+      "source": "debit",
+      "target": "payment",
+      "kind": "generalization",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    },
+    {
+      "id": "credit-payment",
+      "source": "credit",
+      "target": "payment",
+      "kind": "generalization",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    }
+  ]
+}

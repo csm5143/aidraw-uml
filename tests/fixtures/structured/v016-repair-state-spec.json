@@ -1,0 +1,28 @@
+{
+  "specVersion": 1,
+  "diagramType": "state",
+  "title": "物业维修工单返工 · 状态图",
+  "states": [
+    { "id": "start", "kind": "stateInitial" },
+    { "id": "dispatch", "kind": "state", "name": "待派工" },
+    { "id": "assign", "kind": "state", "name": "待接单" },
+    { "id": "work", "kind": "state", "name": "维修中", "entry": "记录维修开始时间" },
+    { "id": "review", "kind": "state", "name": "待验收" },
+    { "id": "quality", "kind": "choice", "name": "验收结果" },
+    { "id": "closed", "kind": "state", "name": "已办结" },
+    { "id": "end", "kind": "stateFinal" }
+  ],
+  "transitions": [
+    { "source": "start", "target": "dispatch", "effect": "登记报修事项" },
+    { "source": "dispatch", "target": "assign", "trigger": "完成派单" },
+    { "source": "assign", "target": "work", "trigger": "确认接单" },
+    { "source": "work", "target": "review", "trigger": "提交维修结果" },
+    { "source": "review", "target": "quality", "trigger": "完成验收" },
+    { "source": "quality", "target": "closed", "guard": "合格", "effect": "归档工单" },
+    { "source": "assign", "target": "dispatch", "trigger": "无法承接", "effect": "记录原因并重新分配" },
+    { "source": "quality", "target": "work", "guard": "不合格", "effect": "限期返工" },
+    { "source": "work", "target": "work", "trigger": "更新进度", "effect": "记录处理情况" },
+    { "source": "closed", "target": "end" }
+  ],
+  "assumptions": ["待派工和待验收为建模名称；进度回写用自转移表达。"]
+}

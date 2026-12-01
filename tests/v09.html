@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>v0.9 活动图起稿回归</title>
+    <style>
+      body {
+        overflow: auto !important;
+        margin: 24px;
+        font: 14px sans-serif;
+      }
+      pre {
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>v0.9 活动图起稿回归</h1>
+    <p>临时画布与独立图纸库，不写入日常图纸。</p>
+    <pre id="result">执行中…</pre>
+    <script type="module">
+      import '/src/ui/styles.css'
+      import { runV09 } from './browser-v09.js'
+      const output = document.querySelector('#result')
+      try {
+        const r = await runV09()
+        output.textContent = JSON.stringify({ status: 'passed', total: r.passed.length, ...r }, null, 2)
+      } catch (e) {
+        output.textContent = JSON.stringify({ status: 'failed', error: e.message, stack: e.stack }, null, 2)
+      }
+    </script>
+  </body>
+</html>

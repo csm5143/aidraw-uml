@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>UML 图种回归</title>
+    <style>
+      body {
+        overflow: auto !important;
+        height: auto !important;
+        font:
+          14px 'Microsoft YaHei',
+          sans-serif;
+        background: #f7f6fa;
+        margin: 30px;
+        color: #443952;
+      }
+      #gallery {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 20px;
+      }
+      article {
+        background: white;
+        padding: 20px;
+        border-radius: 14px;
+        border: 1px solid #e5deed;
+      }
+      article img {
+        width: 100%;
+        height: 460px;
+        object-fit: contain;
+      }
+      h2 {
+        font-size: 16px;
+      }
+      #result {
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>UML 图种回归</h1>
+    <pre id="result">执行中…</pre>
+    <div id="gallery"></div>
+    <script type="module">
+      import '/src/ui/styles.css'
+      import { runUmlSmoke } from './browser-uml.js'
+      try {
+        const result = await runUmlSmoke()
+        document.querySelector('#result').textContent = JSON.stringify(
+          { status: 'passed', total: result.passed.length, ...result },
+          null,
+          2,
+        )
+      } catch (e) {
+        document.querySelector('#result').textContent = JSON.stringify(
+          { status: 'failed', error: e.message, stack: e.stack },
+          null,
+          2,
+        )
+      }
+    </script>
+  </body>
+</html>

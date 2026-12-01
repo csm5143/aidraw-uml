@@ -1,0 +1,169 @@
+import { z } from 'zod'
+import type { AiTurn } from '../persistence/ai-history'
+
+const turnId = z.number().int().nonnegative().safe()
+const identifier = z.string().min(1).max(100)
+const kind = z.enum(['rule', 'constraint', 'open'])
+const fact = z.string().trim().min(1).max(180)
+const maxEntries = 48
+const maxBatch = 16
+const batchBudget = 4400
+const turnsKept = 6
+
+export const aiMemoryEntrySchema = z
+  .object({ id: identifier, kind, scopeId: identifier.optional(), text: fact, sourceTurnId: turnId })
+  .strict()
+export type AiMemoryEntry = z.infer<typeof aiMemoryEntrySchema>
+
+export const aiMemorySchema = z
+  .object({ through: turnId, entries: z.array(aiMemoryEntrySchema).max(maxEntries) })
+  .strict()
+  .refine(({ through, entries }) => entries.every(({ sourceTurnId }) => sourceTurnId <= through))
+  .refine(({ entries }) => new Set(entries.map(({ id }) => id)).size === entries.length)
+export type AiMemory = z.infer<typeof aiMemorySchema>
+
+export const aiMemoryBatchSchema = z
+  .array(
+    z
+      .object({
+        id: turnId,
+        role: z.enum(['user', 'assistant']),
+        text: z.string().min(1).max(1200),
+        scopeId: identifier.optional(),
+        question: z.literal(true).optional(),
+      })
+      .strict(),
+  )
+  .min(1)
+  .max(maxBatch)
+  .refine((turns) => turns.every(({ id }, i) => !i || id > turns[i - 1].id))
+  .refine((turns) => turns.reduce((total, turn) => total + turn.text.length, 0) <= batchBudget)
+export type AiMemoryBatch = z.infer<typeof aiMemoryBatchSchema>
+
+const evidence = { turn: turnId, quote: z.string().trim().min(1).max(120) }
+export const aiMemoryChangesSchema = z
+  .object({
+    changes: z
+      .array(
+        z.discriminatedUnion('op', [
+          z
+            .object({
+              op: z.literal('keep'),
+              kind,
+              text: fact,
+              ...evidence,
+              replaces: z.array(identifier).max(4).optional(),
+            })
+            .strict(),
+          z.object({ op: z.literal('forget'), id: identifier, ...evidence }).strict(),
+        ]),
+      )
+      .max(16),
+  })
+  .strict()
+export type AiMemoryChanges = z.infer<typeof aiMemoryChangesSchema>
+
+const clean = (text: string) => text.replace(/\s+/gu, ' ').trim()
+
+export function planMemoryBatch(turns: AiTurn[], through = -1): AiMemoryBatch | undefined {
+  const relevant: AiMemoryBatch = turns.flatMap(({ id, role, text, scopeId, question }) =>
+    clean(text) && (role === 'user' || !/^已(?:生成|准备|应用|保存|更新)/u.test(text))
+      ? [
+          {
+            id,
+            role,
+            text: clean(text).slice(0, 1200),
+            scopeId,
+            ...(question && { question: true as const }),
+          },
+        ]
+      : [],
+  )
+  let end = Math.max(0, relevant.length - turnsKept)
+  if (relevant[end - 1]?.question && relevant[end]?.role === 'user') end--
+  const eligible = relevant.slice(0, end).filter(({ id }) => id > through)
+  const weight = eligible.reduce((total, { text }) => total + text.length, 0)
+  if (eligible.length < 12 && weight < 2400) return
+  let length = 0
+  let stop = 0
+  while (stop < eligible.length && stop < maxBatch && length + eligible[stop].text.length <= batchBudget)
+    length += eligible[stop++].text.length
+  if (eligible[stop - 1]?.question && eligible[stop]?.role === 'user') stop--
+  const batch = eligible.slice(0, stop)
+  return batch.length ? batch : undefined
+}
+
+export function applyMemoryChanges(
+  previous: AiMemory | undefined,
+  batch: AiMemoryBatch,
+  proposals: AiMemoryChanges,
+) {
+  const through = batch.at(-1)!.id
+  const byId = new Map(previous?.entries.map((entry) => [entry.id, entry]))
+  const sources = new Map(batch.map((turn) => [turn.id, turn]))
+  const ordered = proposals.changes
+    .map((change, index) => ({ change, index }))
+    .sort((a, b) => a.change.turn - b.change.turn)
+  for (const { change, index } of ordered) {
+    const source = sources.get(change.turn)
+    if (!source || !clean(source.text).includes(clean(change.quote))) throw Error('记忆条目没有可核对的原话')
+    if (source.role !== 'user' && !(change.op === 'keep' && change.kind === 'open' && source.question))
+      throw Error('没有用户确认，不能写入规则')
+    const mayReplace = (old: AiMemoryEntry) =>
+      source.role === 'user' &&
+      old.sourceTurnId < source.id &&
+      (!old.scopeId || old.scopeId === source.scopeId)
+    if (change.op === 'forget') {
+      const old = byId.get(change.id)
+      if (!old || !mayReplace(old)) throw Error('无法撤回该记忆条目')
+      byId.delete(old.id)
+      continue
+    }
+    const scopeId = change.kind === 'rule' ? undefined : source.scopeId
+    if (change.kind === 'constraint' && !scopeId) throw Error('单图记忆缺少图纸')
+    const replacements = (change.replaces ?? []).flatMap((id) => {
+      const old = byId.get(id)
+      if (!old || !mayReplace(old) || (old.kind !== 'open' && old.scopeId !== scopeId))
+        throw Error('记忆更新不在原条目的范围内')
+      return [old]
+    })
+    const duplicate = Array.from(byId.values()).find(
+      (old) => old.kind === change.kind && old.scopeId === scopeId && clean(old.text) === clean(change.text),
+    )
+    const id = duplicate?.id ?? replacements[0]?.id ?? `m${source.id}-${index}`
+    for (const old of replacements) byId.delete(old.id)
+    byId.set(id, { id, kind: change.kind, scopeId, text: change.text, sourceTurnId: source.id })
+  }
+  const entries = Array.from(byId.values())
+    .sort((a, b) => Number(a.kind === 'open') - Number(b.kind === 'open') || b.sourceTurnId - a.sourceTurnId)
+    .slice(0, maxEntries)
+  return { through, entries } satisfies AiMemory
+}
+
+export function remapMemoryScope(memory: AiMemory | undefined, from?: string, to?: string) {
+  if (!memory || !from || !to || from === to) return memory
+  return {
+    ...memory,
+    entries: memory.entries.map((entry) => (entry.scopeId === from ? { ...entry, scopeId: to } : entry)),
+  }
+}
+
+export function selectAiMemories(memory: AiMemory | undefined, scopes: string[], prompt: string) {
+  const terms = new Set(prompt.toLowerCase().match(/[a-z0-9]{2,}/gu) ?? [])
+  // Matching adjacent Han characters is more selective than matching one character.
+  for (const match of prompt.matchAll(/(?=([\p{Script=Han}]{2}))\p{Script=Han}/gu)) terms.add(match[1])
+  const score = ({ text, kind }: AiMemoryEntry) => {
+    const search = text.toLowerCase()
+    return (kind === 'open' ? 0 : 2) + Array.from(terms).filter((term) => search.includes(term)).length
+  }
+  const eligible = (memory?.entries ?? []).filter(({ scopeId }) => !scopeId || scopes.includes(scopeId))
+  eligible.sort((a, b) => score(b) - score(a) || b.sourceTurnId - a.sourceTurnId)
+  const chosen: AiMemoryEntry[] = []
+  let budget = 2200
+  for (const entry of eligible) {
+    budget -= entry.text.length + 75
+    if (budget < 0 || chosen.length >= 16) break
+    chosen.push(entry)
+  }
+  return chosen.sort((a, b) => a.sourceTurnId - b.sourceTurnId)
+}

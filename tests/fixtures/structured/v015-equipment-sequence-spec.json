@@ -1,0 +1,136 @@
+{
+  "specVersion": 1,
+  "diagramType": "sequence",
+  "title": "实验室设备借还 · 时序图",
+  "lifelines": [
+    {
+      "id": "l1",
+      "name": "借用人"
+    },
+    {
+      "id": "l2",
+      "name": "指导教师"
+    },
+    {
+      "id": "l3",
+      "name": "设备管理员"
+    },
+    {
+      "id": "l4",
+      "name": "责任认定小组"
+    }
+  ],
+  "steps": [
+    {
+      "type": "message",
+      "kind": "sync",
+      "source": "l1",
+      "target": "l2",
+      "label": "提交借用申请"
+    },
+    {
+      "type": "message",
+      "kind": "reply",
+      "source": "l2",
+      "target": "l1",
+      "label": "同意并签字"
+    },
+    {
+      "type": "message",
+      "kind": "sync",
+      "source": "l1",
+      "target": "l3",
+      "label": "办理设备借出"
+    },
+    {
+      "type": "message",
+      "kind": "reply",
+      "source": "l3",
+      "target": "l1",
+      "label": "确认设备状态并登记"
+    },
+    {
+      "type": "message",
+      "kind": "sync",
+      "source": "l1",
+      "target": "l3",
+      "label": "提交归还"
+    },
+    {
+      "type": "fragment",
+      "operator": "opt",
+      "operands": [
+        {
+          "guard": "超出约定归还期限",
+          "messages": [
+            {
+              "type": "message",
+              "kind": "sync",
+              "source": "l3",
+              "target": "l3",
+              "label": "记录逾期"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "message",
+      "kind": "sync",
+      "source": "l3",
+      "target": "l3",
+      "label": "检查设备与配件"
+    },
+    {
+      "type": "fragment",
+      "operator": "alt",
+      "operands": [
+        {
+          "guard": "验收正常",
+          "messages": [
+            {
+              "type": "message",
+              "kind": "reply",
+              "source": "l3",
+              "target": "l1",
+              "label": "销账并确认归还"
+            }
+          ]
+        },
+        {
+          "guard": "发现损坏",
+          "messages": [
+            {
+              "type": "message",
+              "kind": "sync",
+              "source": "l3",
+              "target": "l1",
+              "label": "通知验收异常"
+            },
+            {
+              "type": "message",
+              "kind": "sync",
+              "source": "l1",
+              "target": "l3",
+              "label": "提交书面说明"
+            },
+            {
+              "type": "message",
+              "kind": "sync",
+              "source": "l3",
+              "target": "l4",
+              "label": "移交责任认定"
+            },
+            {
+              "type": "message",
+              "kind": "reply",
+              "source": "l4",
+              "target": "l3",
+              "label": "返回责任认定结论"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

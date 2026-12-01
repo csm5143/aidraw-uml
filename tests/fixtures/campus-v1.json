@@ -1,0 +1,296 @@
+{
+  "schemaVersion": 1,
+  "id": "campus-project",
+  "title": "校园二手交易平台",
+  "diagramType": "usecase",
+  "revision": 0,
+  "nodes": [
+    {
+      "id": "campus",
+      "kind": "boundary",
+      "label": "校园二手交易平台",
+      "x": 220,
+      "y": 50,
+      "width": 650,
+      "height": 620,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      }
+    },
+    {
+      "id": "student",
+      "kind": "actor",
+      "label": "学生用户",
+      "x": 55,
+      "y": 265,
+      "width": 70,
+      "height": 100,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      }
+    },
+    {
+      "id": "admin",
+      "kind": "actor",
+      "label": "管理员",
+      "x": 950,
+      "y": 405,
+      "width": 70,
+      "height": 100,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      }
+    },
+    {
+      "id": "browse",
+      "kind": "usecase",
+      "label": "浏览商品",
+      "x": 80,
+      "y": 100,
+      "width": 142,
+      "height": 62,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      },
+      "parentId": "campus"
+    },
+    {
+      "id": "search",
+      "kind": "usecase",
+      "label": "搜索商品",
+      "x": 80,
+      "y": 215,
+      "width": 142,
+      "height": 62,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      },
+      "parentId": "campus"
+    },
+    {
+      "id": "contact",
+      "kind": "usecase",
+      "label": "联系交易方",
+      "x": 80,
+      "y": 330,
+      "width": 142,
+      "height": 62,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      },
+      "parentId": "campus"
+    },
+    {
+      "id": "favorite",
+      "kind": "usecase",
+      "label": "收藏商品",
+      "x": 80,
+      "y": 445,
+      "width": 142,
+      "height": 62,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      },
+      "parentId": "campus"
+    },
+    {
+      "id": "publish",
+      "kind": "usecase",
+      "label": "发布商品",
+      "x": 385,
+      "y": 100,
+      "width": 142,
+      "height": 62,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      },
+      "parentId": "campus"
+    },
+    {
+      "id": "manage",
+      "kind": "usecase",
+      "label": "管理自己的商品",
+      "x": 385,
+      "y": 215,
+      "width": 142,
+      "height": 62,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      },
+      "parentId": "campus"
+    },
+    {
+      "id": "review",
+      "kind": "usecase",
+      "label": "审核商品",
+      "x": 385,
+      "y": 380,
+      "width": 142,
+      "height": 62,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      },
+      "parentId": "campus"
+    },
+    {
+      "id": "report",
+      "kind": "usecase",
+      "label": "处理举报",
+      "x": 385,
+      "y": 495,
+      "width": 142,
+      "height": 62,
+      "locked": false,
+      "style": {
+        "fill": "#ffffff",
+        "stroke": "#30323b",
+        "fontSize": 14
+      },
+      "parentId": "campus"
+    }
+  ],
+  "edges": [
+    {
+      "id": "student-browse",
+      "source": "student",
+      "target": "browse",
+      "kind": "association",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    },
+    {
+      "id": "student-search",
+      "source": "student",
+      "target": "search",
+      "kind": "association",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    },
+    {
+      "id": "student-contact",
+      "source": "student",
+      "target": "contact",
+      "kind": "association",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    },
+    {
+      "id": "student-favorite",
+      "source": "student",
+      "target": "favorite",
+      "kind": "association",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    },
+    {
+      "id": "student-publish",
+      "source": "student",
+      "target": "publish",
+      "kind": "association",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    },
+    {
+      "id": "student-manage",
+      "source": "student",
+      "target": "manage",
+      "kind": "association",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    },
+    {
+      "id": "admin-review",
+      "source": "admin",
+      "target": "review",
+      "kind": "association",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    },
+    {
+      "id": "admin-report",
+      "source": "admin",
+      "target": "report",
+      "kind": "association",
+      "sourceAnchor": "auto",
+      "targetAnchor": "auto",
+      "routing": "straight",
+      "vertices": [],
+      "labelPosition": {
+        "distance": 0.5,
+        "offset": -12
+      }
+    }
+  ]
+}

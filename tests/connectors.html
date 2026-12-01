@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>连线端点专项检查</title>
+    <style>
+      body {
+        margin: 24px;
+        font: 14px system-ui;
+        color: #30323b;
+      }
+      pre {
+        white-space: pre-wrap;
+      }
+      #gallery {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 24px;
+      }
+      figure {
+        margin: 0;
+        border: 1px solid #ddd;
+        border-radius: 12px;
+        padding: 16px;
+      }
+      img {
+        width: 100%;
+        max-height: 700px;
+        object-fit: contain;
+      }
+      h1 {
+        font-size: 22px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>五种 UML 连线端点检查</h1>
+    <p>端点与实际 SVG 笔画比对，含画布、连接点和导出。仅使用临时画布。</p>
+    <pre id="result">检查中…</pre>
+    <div id="gallery"></div>
+    <script type="module">
+      import { runConnectorAudit } from './browser-connectors.js'
+      try {
+        const r = await runConnectorAudit()
+        document.querySelector('#result').textContent = JSON.stringify(
+          { status: 'passed', total: r.passed.length, ...r },
+          null,
+          2,
+        )
+      } catch (e) {
+        document.querySelector('#result').textContent = JSON.stringify(
+          { status: 'failed', error: e.message, stack: e.stack },
+          null,
+          2,
+        )
+      }
+    </script>
+  </body>
+</html>

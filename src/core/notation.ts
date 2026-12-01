@@ -1,0 +1,469 @@
+import { SWIMLANE } from './swimlanes'
+import type { DiagramNode } from './model'
+import { wrapLabel } from './text'
+import { commonPolygon, isCommonShape } from './common-shapes'
+import { lineDash } from './stroke'
+import { inkNodePoints, inkPath } from './freehand'
+import { packageContentHeight, packageTabHeight, packageTabWidth, packageTabLabel } from './package-notation'
+import { profileAttributeText, profileConstraintLabel } from './profile'
+import {
+  DEPLOY_DEPTH,
+  deploymentHeader,
+  deploymentStereotype,
+  isDeploymentKind,
+  isDeploymentTarget,
+} from './deployment'
+export function compositePortLabel(n: DiagramNode, inward = false) {
+  const border = n.port?.side ?? 'left'
+  const side = inward ? { left: 'right', right: 'left', top: 'bottom', bottom: 'top' }[border] : border
+  const width = 144
+  const size = n.style.fontSize
+  const left = side === 'left',
+    right = side === 'right'
+  const text = wrapLabel(n.label, width, size)
+  const lines = text.length
+  return {
+    x: left ? -7 : right ? n.width + 7 : n.width / 2,
+    y: side === 'bottom' ? n.height + 12 : -9 - (lines - 1) * size * 1.4,
+    anchor: left ? 'end' : right ? 'start' : 'middle',
+    width,
+    textWidth: Math.max(
+      ...text.map((line) =>
+        Array.from(line).reduce((sum, char) => sum + (/^[\x00-\xff]$/.test(char) ? size * 0.58 : size), 0),
+      ),
+    ),
+    lines,
+  }
+}
+export type Part = {
+  tag: 'rect' | 'ellipse' | 'circle' | 'path' | 'text'
+  attrs: Record<string, string | number>
+  text?: string
+}
+export function memberText(
+  m: NonNullable<DiagramNode['classifier']>['attributes'][number],
+  operation = false,
+) {
+  return `${m.visibility} ${m.name}${operation ? `(${m.parameters ?? ''})` : ''}${m.type ? `: ${m.type}` : ''}`
+}
+export function instanceTitle(n: DiagramNode) {
+  return n.instance?.className ? `${n.label ? `${n.label} ` : ''}: ${n.instance.className}` : n.label || ':'
+}
+export function nodeParts(n: DiagramNode, containsItems = false, portInward = false): Part[] {
+  if (n.ink) {
+    const width = n.style.strokeWidth ?? 3
+    const { d, filled } = inkPath(inkNodePoints(n), width, n.ink.brush)
+    return [
+      {
+        tag: 'path',
+        attrs: {
+          d,
+          fill: filled ? n.style.stroke : 'none',
+          stroke: filled ? 'none' : n.style.stroke,
+          strokeWidth: width,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          opacity: n.style.opacity ?? 1,
+          class: 'aidraw-ink',
+        },
+      },
+    ]
+  }
+  const { strokeWidth, opacity, textColor, bold, italic, borderPattern, borderVisible } = n.style
+  return notationParts(n, containsItems, portInward).map((part) => {
+    const attrs = part.attrs
+    if (part.tag === 'text') {
+      if (textColor) attrs.fill = textColor
+      if (bold) attrs.fontWeight = 700
+      if (italic) attrs.fontStyle = 'italic'
+    } else if (attrs.stroke && attrs.stroke !== 'none') {
+      if (borderVisible === false) attrs.stroke = 'none'
+      if (strokeWidth !== undefined) attrs.strokeWidth = strokeWidth
+      if (borderPattern !== undefined && (!attrs.strokeDasharray || n.kind === 'groupFrame'))
+        attrs.strokeDasharray = lineDash(borderPattern) ?? 'none'
+    }
+    if (opacity !== undefined) attrs.opacity = opacity
+    return part
+  })
+}
+
+function notationParts(n: DiagramNode, containsItems: boolean, portInward: boolean): Part[] {
+  const w = n.width,
+    h = n.height,
+    f = n.style.fontSize,
+    stroke = n.style.stroke,
+    fill = n.style.fillVisible === false ? 'none' : n.style.fill,
+    base = { stroke, strokeWidth: 1.4, fill },
+    parts: Part[] = []
+  const rect = (
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    extra: Record<string, string | number> = {},
+  ) => parts.push({ tag: 'rect', attrs: { x, y, width, height, ...base, ...extra } })
+  const path = (d: string, extra: Record<string, string | number> = {}) =>
+    parts.push({ tag: 'path', attrs: { d, ...base, ...extra } })
+  const txt = (
+    value: string,
+    x: number,
+    y: number,
+    width: number,
+    extra: Record<string, string | number> = {},
+    size = f,
+  ) => {
+    wrapLabel(value, Math.max(20, width), size).forEach((line, i) =>
+      parts.push({
+        tag: 'text',
+        attrs: {
+          x,
+          y: y + i * size * 1.4,
+          fill: stroke,
+          fontSize: size,
+          fontFamily: 'Microsoft YaHei, PingFang SC, sans-serif',
+          textAnchor: 'start',
+          dominantBaseline: 'central',
+          ...extra,
+        },
+        text: line,
+      }),
+    )
+  }
+  const circle = (r: number, extra: Record<string, string | number> = {}) =>
+    parts.push({
+      tag: 'ellipse',
+      attrs: { cx: w / 2, cy: h / 2, rx: w / 2 - r, ry: h / 2 - r, ...base, ...extra },
+    })
+  if (n.kind === 'text') {
+    txt(n.label, 5, f / 2 + 4, w - 10)
+    return parts
+  }
+  if (n.kind === 'textbox') {
+    const [title, ...body] = n.label.split('\n')
+    const size = f + 4
+    const titleHeight = wrapLabel(title, Math.max(20, w - 24), size).length * size * 1.4
+    rect(0, 0, w, h, { rx: 6 })
+    txt(title, 12, 12 + size / 2, w - 24, { fontWeight: 600 }, size)
+    if (body.length) txt(body.join('\n'), 12, 16 + titleHeight + f / 2, w - 24)
+    return parts
+  }
+  if (isCommonShape(n.kind)) {
+    const polygon = commonPolygon(n.kind)
+    if (n.kind === 'database') {
+      path(
+        `M0 ${h * 0.18} A${w / 2} ${h * 0.18} 0 0 1 ${w} ${h * 0.18} V${h * 0.82} A${w / 2} ${h * 0.18} 0 0 1 0 ${h * 0.82} Z`,
+      )
+      path(`M0 ${h * 0.18} A${w / 2} ${h * 0.18} 0 0 0 ${w} ${h * 0.18}`, { fill: 'none' })
+    } else if (n.kind === 'delay') {
+      path(`M0 0 H${w * 0.69} A${w * 0.31} ${h / 2} 0 0 1 ${w * 0.69} ${h} H0 Z`)
+    } else if (polygon) {
+      path(polygon.map(([x, y], i) => `${i ? 'L' : 'M'}${x * w} ${y * h}`).join(' ') + ' Z')
+      if (n.kind === 'umlNote') path(`M${w * 0.88} 0 V${h * 0.22} H${w}`, { fill: 'none' })
+    } else if (n.kind === 'ellipse' || n.kind === 'circle') {
+      circle(0)
+    } else if (n.kind === 'flowDiamond') {
+      path(`M${w / 2} 0 L${w} ${h / 2} L${w / 2} ${h} L0 ${h / 2} Z`)
+    } else {
+      rect(0, 0, w, h, {
+        rx: n.kind === 'terminator' ? Math.min(w, h) / 2 : n.kind === 'roundedRectangle' ? 12 : 0,
+        ...(n.kind === 'groupFrame' ? { fill: 'none', strokeDasharray: '7 5' } : {}),
+      })
+      if (n.kind === 'subprocess') path(`M${w * 0.12} 0 V${h} M${w * 0.88} 0 V${h}`, { fill: 'none' })
+    }
+    const labelWidth = w * (n.kind === 'triangle' ? 0.54 : n.kind === 'flowDiamond' ? 0.57 : 0.74)
+    const lines = wrapLabel(n.label, labelWidth, f)
+    const labelY =
+      n.kind === 'groupFrame' ? 16 : h * (n.kind === 'triangle' ? 0.69 : n.kind === 'database' ? 0.57 : 0.5)
+    txt(n.label, w / 2, labelY - (lines.length - 1) * f * 0.7, labelWidth, { textAnchor: 'middle' })
+    return parts
+  }
+  if (n.lanes) {
+    rect(0, 0, w, h, { fill: 'none' })
+    rect(0, 0, w, SWIMLANE.header, { fill: fill === '#ffffff' ? '#f7f6fc' : fill, stroke: 'none' })
+    path(`M 0 ${SWIMLANE.header} H ${w}`, { fill: 'none' })
+    let x = 0
+    for (const [i, lane] of n.lanes.entries()) {
+      if (i) path(`M ${x} 0 V ${h}`, { fill: 'none' })
+      const lines = wrapLabel(lane.name, lane.width - 32, f)
+      lines.forEach((line, j) =>
+        parts.push({
+          tag: 'text',
+          attrs: {
+            x: x + lane.width / 2,
+            y: SWIMLANE.header / 2 + (j - (lines.length - 1) / 2) * f * 1.4,
+            fill: stroke,
+            fontSize: f,
+            fontFamily: 'Microsoft YaHei, PingFang SC, sans-serif',
+            textAnchor: 'middle',
+            dominantBaseline: 'central',
+            fontWeight: 600,
+          },
+          text: line,
+        }),
+      )
+      x += lane.width
+    }
+    return parts
+  }
+  if (n.kind === 'package' || n.kind === 'profileFrame') {
+    const tabW = packageTabWidth(w),
+      tabH = packageTabHeight(n)
+    path(`M0 0 H${tabW} V${tabH} H${w} V${h} H0 Z`)
+    path(`M0 ${tabH} H${tabW}`, { fill: 'none' })
+    const inTab = containsItems || n.kind === 'profileFrame'
+    const label = packageTabLabel(n)
+    const labelWidth = inTab ? tabW - 18 : w - 24
+    const lines = wrapLabel(label, Math.max(20, labelWidth), f)
+    const middle = inTab ? tabH / 2 : tabH + (h - tabH) / 2
+    txt(label, inTab ? 9 : w / 2, middle - (lines.length - 1) * f * 0.7, labelWidth, {
+      textAnchor: inTab ? 'start' : 'middle',
+      fontWeight: 600,
+    })
+    return parts
+  }
+  if (n.stereotype || n.kind === 'profileMetaclass') {
+    rect(0, 0, w, h)
+    const labelWidth = Math.max(20, w - 20)
+    const tag = n.stereotype ? '«stereotype»' : '«Metaclass»'
+    const lineHeight = f * 1.4
+    const tagSize = Math.max(1, f - 1)
+    txt(tag, w / 2, f + 3, labelWidth, { textAnchor: 'middle' }, tagSize)
+    const nameY = f + 7 + wrapLabel(tag, labelWidth, tagSize).length * tagSize * 1.4
+    txt(n.label, w / 2, nameY, labelWidth, { textAnchor: 'middle', fontWeight: 600 })
+    let y = nameY + (wrapLabel(n.label, labelWidth, f).length - 0.5) * lineHeight + 8
+    for (const lines of [
+      n.stereotype?.attributes.map(profileAttributeText) ?? [],
+      n.stereotype?.constraints.map(({ text }) => profileConstraintLabel(text)) ?? [],
+    ]) {
+      if (!lines.length) continue
+      path(`M 0 ${y} H ${w}`, { fill: 'none' })
+      y += f + 5
+      for (const line of lines) {
+        txt(line, 10, y, labelWidth)
+        y += wrapLabel(line, labelWidth, f).length * lineHeight + 5
+      }
+    }
+    return parts
+  }
+  if (isDeploymentKind(n.kind)) {
+    const d = DEPLOY_DEPTH
+    const target = isDeploymentTarget(n.kind)
+    if (target) {
+      path(`M0 ${d} L${d} 0 H${w} V${h - d} L${w - d} ${h} H0 Z`)
+      path(`M0 ${d} H${w - d} L${w} 0 M${w - d} ${d} V${h}`, { fill: 'none' })
+    } else {
+      rect(0, 0, w, h)
+    }
+    const labelWidth = Math.max(20, w - d - 24)
+    const stereotype = deploymentStereotype(n.kind)
+    const x = (w - (target ? d : 0)) / 2
+    const start = target ? d + 11 : 12
+    const size = f - 2
+    if (stereotype) txt(stereotype, x, start + size / 2, labelWidth, { textAnchor: 'middle' }, size)
+    const extra = stereotype ? wrapLabel(stereotype, labelWidth, size).length * size * 1.4 : 0
+    txt(n.label, x, start + extra + f / 2, labelWidth, { textAnchor: 'middle', fontWeight: 600 })
+    return parts
+  }
+  if (n.kind === 'compositeFrame') {
+    rect(0, 0, w, h)
+    txt('«component»', 14, 15, w - 28, { fontSize: f - 2 })
+    txt(n.label, 14, 33, w - 28, { fontWeight: 600 })
+    return parts
+  }
+  if (n.kind === 'compositePart') {
+    rect(0, 0, w, h)
+    const title = n.partType ? `${n.label ? n.label + ' ' : ''}: ${n.partType}` : n.label
+    const lines = wrapLabel(title, w - 20, f).length
+    txt(title, w / 2, h / 2 - (lines - 1) * f * 0.7, w - 20, { textAnchor: 'middle' })
+    return parts
+  }
+  if (n.port) {
+    rect(0, 0, w, h)
+    const label = compositePortLabel(n, portInward)
+    txt(n.label, label.x, label.y, label.width, { textAnchor: label.anchor })
+    return parts
+  }
+  if (n.kind === 'component') {
+    rect(0, 0, w, h)
+    const x = w - 25
+    rect(x, 9, 16, 18, { fill: 'none' })
+    rect(x - 3, 12, 7, 4)
+    rect(x - 3, 20, 7, 4)
+    const labelWidth = w - 24
+    const lines = wrapLabel(n.label, labelWidth, f)
+    const firstY = 30 + (h - 30 - (lines.length - 1) * f * 1.4) / 2
+    txt(n.label, w / 2, firstY, labelWidth, { textAnchor: 'middle' })
+    return parts
+  }
+  if (n.instance) {
+    rect(0, 0, w, h)
+    const title = instanceTitle(n)
+    const header = Math.max(36, wrapLabel(title, w - 20, f).length * f * 1.4 + 15)
+    txt(title, w / 2, 20, w - 20, { textAnchor: 'middle', textDecoration: 'underline' })
+    if (n.instance.slots.length) {
+      path(`M 0 ${header} H ${w}`, { fill: 'none' })
+      let y = header + 15
+      for (const { name, value } of n.instance.slots) {
+        const line = `${name} = ${value}`
+        txt(line, 10, y, w - 20)
+        y += wrapLabel(line, w - 20, f).length * f * 1.4 + 4
+      }
+    }
+    return parts
+  }
+  if (n.kind === 'communicationParticipant') {
+    rect(0, 0, w, h)
+    const lines = wrapLabel(n.label, w - 20, f)
+    txt(n.label, w / 2, h / 2 - (lines.length - 1) * f * 0.7, w - 20, { textAnchor: 'middle' })
+    return parts
+  }
+  if (n.classifier) {
+    rect(0, 0, w, h)
+    const titleLines = wrapLabel(n.label, w - 20, f).length
+    const header = Math.max(40, titleLines * f * 1.4 + 16) + (n.kind === 'interface' ? 20 : 0)
+    if (n.kind === 'interface')
+      txt('«interface»', w / 2, 16, w - 20, { textAnchor: 'middle', fontSize: f - 1 })
+    txt(n.label, w / 2, n.kind === 'interface' ? 38 : 22, w - 20, {
+      textAnchor: 'middle',
+      fontWeight: 600,
+      ...(n.classifier.abstract ? { fontStyle: 'italic' } : {}),
+    })
+    path(`M 0 ${header} H ${w}`, { fill: 'none' })
+    let y = header + 17
+    for (const m of n.classifier.attributes) {
+      const value = memberText(m)
+      txt(value, 10, y, w - 20, { ...(m.static ? { textDecoration: 'underline' } : {}) })
+      y += Math.max(1, wrapLabel(value, w - 20, f).length) * f * 1.4 + 5
+    }
+    y = Math.max(y, header + 34)
+    path(`M 0 ${y} H ${w}`, { fill: 'none' })
+    y += 18
+    for (const m of n.classifier.operations) {
+      const value = memberText(m, true)
+      txt(value, 10, y, w - 20, {
+        ...(m.static ? { textDecoration: 'underline' } : {}),
+        ...(m.abstract ? { fontStyle: 'italic' } : {}),
+      })
+      y += Math.max(1, wrapLabel(value, w - 20, f).length) * f * 1.4 + 5
+    }
+    return parts
+  }
+  if (['initial', 'stateInitial'].includes(n.kind)) {
+    circle(1, { fill: stroke })
+    return parts
+  }
+  if (['activityFinal', 'stateFinal'].includes(n.kind)) {
+    circle(1)
+    circle(Math.min(w, h) * 0.22, { fill: stroke })
+    return parts
+  }
+  if (n.kind === 'flowFinal') {
+    circle(1)
+    path(
+      `M ${w * 0.25} ${h * 0.25} L ${w * 0.75} ${h * 0.75} M ${w * 0.75} ${h * 0.25} L ${w * 0.25} ${h * 0.75}`,
+      { fill: 'none' },
+    )
+    return parts
+  }
+  if (['decision', 'merge', 'choice'].includes(n.kind)) {
+    path(`M ${w / 2} 0 L ${w} ${h / 2} L ${w / 2} ${h} L 0 ${h / 2} Z`)
+    if (n.label) txt(n.label, w / 2, h / 2, w * 0.6, { textAnchor: 'middle' })
+    return parts
+  }
+  if (['fork', 'join'].includes(n.kind)) {
+    rect(0, 0, w, h, { fill: stroke, rx: 2 })
+    return parts
+  }
+  if (n.kind === 'lifeline') {
+    path(`M ${w / 2} 50 V ${h}`, { fill: 'none', strokeDasharray: '6 5' })
+    rect(0, 0, w, 50)
+    txt(n.label, w / 2, 25, w - 16, { textAnchor: 'middle' })
+    for (const a of n.activations ?? []) rect(w / 2 - 7, a.start, 14, a.end - a.start, { fill: '#ffffff' })
+    return parts
+  }
+  if (n.fragment) {
+    rect(0, 0, w, h, { fill: 'none' })
+    path('M 0 30 H 62 L 76 16 V 0', { fill: 'none' })
+    txt(n.fragment.operator, 10, 16, 50, { fontWeight: 600 })
+    txt(`[${n.fragment.guard}]`, 88, 19, w - 100)
+    if (['alt', 'par'].includes(n.fragment.operator)) {
+      path(`M 0 ${n.fragment.divider} H ${w}`, { fill: 'none', strokeDasharray: '6 4' })
+      txt(`[${n.fragment.elseGuard}]`, 10, n.fragment.divider + 20, w - 20)
+    }
+    return parts
+  }
+  rect(0, 0, w, h, { rx: n.kind === 'state' ? 12 : 16 })
+  if (n.behavior && Object.values(n.behavior).some(Boolean)) {
+    txt(n.label, w / 2, 23, w - 20, { textAnchor: 'middle', fontWeight: 600 })
+    const header = Math.max(44, wrapLabel(n.label, w - 20, f).length * f * 1.4 + 16)
+    path(`M 0 ${header} H ${w}`, { fill: 'none' })
+    let y = header + 18
+    for (const k of ['entry', 'do', 'exit'] as const) {
+      if (n.behavior[k]) {
+        const value = `${k} / ${n.behavior[k]}`
+        txt(value, 10, y, w - 20)
+        y += wrapLabel(value, w - 20, f).length * f * 1.4 + 5
+      }
+    }
+  } else {
+    const lines = wrapLabel(n.label, w - 24, f)
+    txt(n.label, w / 2, h / 2 - (lines.length - 1) * f * 0.7, w - 24, { textAnchor: 'middle' })
+  }
+  return parts
+}
+export function contentSize(n: DiagramNode) {
+  if (n.kind === 'compositePart' || n.kind === 'compositeFrame') {
+    const text = n.partType ? `${n.label} : ${n.partType}` : n.label
+    const lines = wrapLabel(text, n.width - (n.kind === 'compositeFrame' ? 28 : 20), n.style.fontSize).length
+    return {
+      width: n.width,
+      height: Math.ceil(lines * n.style.fontSize * 1.4 + (n.kind === 'compositeFrame' ? 36 : 20)),
+    }
+  }
+  if (n.kind === 'package') return { width: n.width, height: packageContentHeight(n) }
+  if (n.kind === 'profileFrame') return { width: n.width, height: packageTabHeight(n) + 34 }
+  if (isDeploymentKind(n.kind)) return { width: n.width, height: deploymentHeader(n) }
+  if (n.kind === 'component')
+    return {
+      width: n.width,
+      height: Math.max(
+        56,
+        Math.ceil(
+          42 +
+            wrapLabel(n.label, Math.max(20, n.width - 24), n.style.fontSize).length * n.style.fontSize * 1.4,
+        ),
+      ),
+    }
+  const proposed = { ...n, height: 12000 },
+    parts = nodeParts(proposed),
+    bottom = Math.max(
+      70,
+      ...parts.filter((p) => p.tag === 'text').map((p) => Number(p.attrs.y) + n.style.fontSize + 10),
+    )
+  if (n.instance || n.stereotype || n.kind === 'profileMetaclass')
+    return { width: n.width, height: Math.ceil(bottom) }
+  if (n.classifier || (n.behavior && Object.values(n.behavior).some(Boolean))) {
+    const separator = n.classifier
+      ? Math.max(
+          0,
+          ...parts
+            .filter((p) => p.tag === 'path')
+            .map((p) => Number(/^M 0 ([\d.]+) H/.exec(String(p.attrs.d))?.[1] ?? 0)),
+        ) + 32
+      : 0
+    return { width: Math.max(140, n.width), height: Math.ceil(Math.max(bottom, separator)) }
+  }
+  return { width: n.width, height: n.height }
+}
+export const xmlEscape = (s: string) =>
+  s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]!)
+export function partsSvg(parts: Part[]) {
+  return parts
+    .map(
+      (p) =>
+        `<${p.tag} ${Object.entries(p.attrs)
+          .map(([k, v]) => `${k.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase())}="${xmlEscape(String(v))}"`)
+          .join(' ')}>${p.text === undefined ? '' : xmlEscape(p.text)}</${p.tag}>`,
+    )
+    .join('')
+}

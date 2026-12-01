@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><title>独立存档故障样本</title>
+  <body>
+    <h1>独立存档故障样本</h1>
+    <p>只允许 localhost 地址且没有现有图纸的测试存储空间。</p>
+    <button id="seed">准备未来版本与恢复副本</button>
+    <p role="status" id="result"></p>
+    <script type="module">
+      import { indexedStore } from '/src/persistence/storage.ts'
+      import { bankSample } from '/src/core/samples.ts'
+      import { savedRecord } from '/src/persistence/storage.ts'
+      document.querySelector('#seed').onclick = async () => {
+        try {
+          if (location.hostname !== 'localhost') throw Error('请使用独立 localhost 测试地址')
+          const r = await indexedStore.read()
+          if (Object.values(r).some((v) => v !== undefined)) throw Error('检测到已有存档，拒绝覆盖')
+          await indexedStore.write({
+            current: { schemaVersion: 999, original: '保留此测试原记录' },
+            recovery: savedRecord(bankSample()),
+          })
+          location.href = '/'
+        } catch (e) {
+          document.querySelector('#result').textContent = e.message
+        }
+      }
+    </script>
+  </body>
+</html>

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>v0.6 回归</title>
+    <style>
+      body {
+        overflow: auto !important;
+        height: auto !important;
+        margin: 24px;
+        font: 14px sans-serif;
+      }
+      pre {
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>v0.6 回归</h1>
+    <p>独立测试数据库、临时画布；不修改日常图纸。</p>
+    <pre id="result">执行中…</pre>
+    <script type="module">
+      import '/src/ui/styles.css'
+      import { runV06 } from './browser-v06.js'
+      try {
+        const result = await runV06()
+        document.querySelector('#result').textContent = JSON.stringify(
+          { status: 'passed', total: result.passed.length, ...result },
+          null,
+          2,
+        )
+      } catch (e) {
+        document.querySelector('#result').textContent = JSON.stringify(
+          { status: 'failed', error: e.message, stack: e.stack },
+          null,
+          2,
+        )
+      }
+    </script>
+  </body>
+</html>

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AIdraw 起稿验收工作台</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      import { createElement } from 'react'
+      import { createRoot } from 'react-dom/client'
+      import { LibraryRepository, MemoryLibraryStore } from '/src/persistence/library.ts'
+      import {
+        createAiHistoryStore,
+        emptyAiConversation,
+        summarizeAiConversation,
+      } from '/src/persistence/ai-history.ts'
+      import { Workspace } from '/src/ui/Workspace.tsx'
+      import { WorkspaceSession } from '/src/workspace/session.ts'
+      import '/src/ui/styles.css'
+
+      const lease = { writable: true, release() {} }
+      const workspace = new WorkspaceSession(new LibraryRepository(new MemoryLibraryStore()), true)
+      const cross = new URLSearchParams(location.search).has('cross-review')
+      await workspace.start(!cross)
+      let aiHistory
+      if (cross) {
+        const [{ assignments }, pair, audit] = await Promise.all([
+          import('./fixtures/ai-student-assignments.mjs'),
+          fetch('/work/qa/ai-student-review/parking-chat.aidraw-project.json').then((response) =>
+            response.json(),
+          ),
+          fetch('/work/qa/ai-student-review/reviewed.aidraw-project.json').then((response) =>
+            response.json(),
+          ),
+        ])
+        const selected = [
+          ...pair.diagrams,
+          audit.diagrams.find((diagram) => diagram.title === '单通道停车场·活动图'),
+        ]
+        const chat = emptyAiConversation()
+        for (const diagram of selected) chat.diagramIds.push((await workspace.create(diagram)).id)
+        chat.brief = assignments.parking.text
+        aiHistory = createAiHistoryStore('aidraw-cross-review-qa')
+        await aiHistory.save(chat, summarizeAiConversation(chat))
+      }
+      createRoot(document.getElementById('root')).render(
+        createElement(Workspace, { workspace, lease, aiHistory }),
+      )
+      window.addEventListener('pagehide', () => void workspace.dispose(), { once: true })
+    </script>
+  </body>
+</html>

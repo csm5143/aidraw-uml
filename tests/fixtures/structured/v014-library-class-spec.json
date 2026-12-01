@@ -1,0 +1,29 @@
+{
+  "specVersion": 1,
+  "diagramType": "class",
+  "title": "图书预约与催还 · 类图",
+  "classifiers": [
+    {"id":"notice","kind":"interface","name":"还书通知渠道","operations":[{"name":"发送催还通知","parameters":"读者: 读者, 关联借阅: 借阅记录","type":"发送结果"}]},
+    {"id":"publication","kind":"class","name":"可外借馆藏资源","abstract":true,"attributes":[{"name":"馆藏编号","type":"String","visibility":"#"}]},
+    {"id":"reader","kind":"class","name":"读者","attributes":[{"name":"读者编号","type":"String"},{"name":"通知联系方式","type":"String"}]},
+    {"id":"mail","kind":"class","name":"邮件通知渠道","operations":[{"name":"发送催还通知","parameters":"读者: 读者, 关联借阅: 借阅记录","type":"发送结果"}]},
+    {"id":"title","kind":"class","name":"书目","attributes":[{"name":"ISBN","type":"String"},{"name":"出版物名称","type":"String"}]},
+    {"id":"copy","kind":"class","name":"馆藏复本","attributes":[{"name":"条码","type":"String"},{"name":"流通状态","type":"流通状态"}]},
+    {"id":"booking","kind":"class","name":"预约请求","attributes":[{"name":"申请时间","type":"DateTime"},{"name":"保留截止时间","type":"DateTime"}],"operations":[{"name":"按申请时间排队","type":"Integer"},{"name":"标记可取书","type":"void"}]},
+    {"id":"loan","kind":"class","name":"借阅记录","attributes":[{"name":"借出时间","type":"DateTime"},{"name":"应还日期","type":"Date"},{"name":"续借次数","type":"Integer"}],"operations":[{"name":"是否允许续借","parameters":"存在其他读者的有效预约: Boolean","type":"Boolean"}]},
+    {"id":"service","kind":"class","name":"预约催还服务","operations":[{"name":"分配已归还复本","parameters":"书目: 书目, 候选复本: List<馆藏复本>, 待处理请求: List<预约请求>","type":"预约分配结果"},{"name":"处理超期未归还","parameters":"当前借阅: 借阅记录","type":"void"}]}
+  ],
+  "relations": [
+    {"kind":"realization","source":"mail","target":"notice"},
+    {"kind":"generalization","source":"title","target":"publication"},
+    {"kind":"composition","source":"copy","target":"title","wholeEnd":"target","sourceMultiplicity":"0..*","targetMultiplicity":"1"},
+    {"kind":"association","source":"reader","target":"booking","sourceMultiplicity":"1","targetMultiplicity":"0..*"},
+    {"kind":"association","source":"title","target":"booking","sourceMultiplicity":"1","targetMultiplicity":"0..*"},
+    {"kind":"association","source":"reader","target":"loan","sourceMultiplicity":"1","targetMultiplicity":"0..*"},
+    {"kind":"association","source":"copy","target":"loan","sourceMultiplicity":"1","targetMultiplicity":"0..*"},
+    {"kind":"dependency","source":"service","target":"notice","label":"发送催还通知"},
+    {"kind":"dependency","source":"service","target":"booking"},
+    {"kind":"aggregation","source":"service","target":"mail","wholeEnd":"source"}
+  ],
+  "assumptions": ["书目与复本的所有权、通知渠道接口以及服务对象为课设建模选择。"]
+}
