@@ -7,3 +7,5 @@ dist/
 *.local
 work/
 *.tsbuildinfo
+/启动项目.cmd
+/docs/
