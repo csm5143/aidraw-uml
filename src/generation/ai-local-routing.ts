@@ -1,9 +1,136 @@
 import { crossesNode } from '../core/checks'
 import { projectAttachment, samePoint } from '../core/geometry'
 import { worldPosition, type Diagram, type DiagramEdge, type Point } from '../core/model'
+import { routeOrthogonal } from '../core/orthogonal-layout'
 import { isContainer } from '../core/swimlanes'
-import { compareToOtherPaths, measureAiRoutes, routePoints } from './ai-route-checks'
+import { compareToOtherPaths, measureAiRoutes, routeEntersEndpoint, routePoints } from './ai-route-checks'
 import { routeActivity } from './activity-layout'
+
+export function routeEditedStructure(
+  before: Diagram,
+  doc: Diagram,
+  edited: ReadonlySet<string>,
+  positionedLabels: ReadonlySet<string>,
+) {
+  const earlier = new Map(before.nodes.map((node) => [node.id, node]))
+  const changed = new Set(
+    doc.nodes
+      .filter((node) => {
+        const old = earlier.get(node.id)
+        return (
+          !old ||
+          old.width !== node.width ||
+          old.height !== node.height ||
+          !samePoint(worldPosition(old, before.nodes), worldPosition(node, doc.nodes))
+        )
+      })
+      .map(({ id }) => id),
+  )
+  if (!edited.size && !changed.size) return
+  const edges = doc.edges.filter((edge) => !edge.pendingRelation && edge.kind !== 'freeLine')
+  const earlierEdges = new Map(before.edges.map((edge) => [edge.id, edge]))
+  const affected = (edge: DiagramEdge) => {
+    if (edited.has(edge.id)) return true
+    if (!changed.has(edge.source) && !changed.has(edge.target)) return false
+    if (doc.diagramType !== 'state') return true
+    const old = earlierEdges.get(edge.id)
+    return !!old && routeEntersEndpoint(doc, edge) && !routeEntersEndpoint(before, old)
+  }
+  const skipped = '受影响的关系较多，请在预览中核对路径后再应用。'
+  if (
+    doc.nodes.length > 80 ||
+    edges.length > 55 ||
+    edges.reduce((sum, e) => sum + e.vertices.length, 0) > 400
+  )
+    return edges.some(affected) ? skipped : undefined
+  const selected = new Set(
+    edges
+      .filter((edge) => {
+        const prior = earlierEdges.get(edge.id)
+        return (
+          affected(edge) || (changed.size && prior && crossesNode(doc, edge) && !crossesNode(before, prior))
+        )
+      })
+      .map(({ id }) => id),
+  )
+  if (!selected.size) return
+  if (selected.size > 16) return skipped
+
+  const score = (drawing: Diagram) => {
+    const { crossings, overlap } = measureAiRoutes(drawing)
+    let through = 0,
+      bent = 0,
+      length = 0
+    for (const edge of drawing.edges) {
+      if (!selected.has(edge.id)) continue
+      const points = routePoints(drawing, edge)
+      if (crossesNode(drawing, edge) || routeEntersEndpoint(drawing, edge, points)) through++
+      if (
+        edge.routing === 'manual' &&
+        points
+          .slice(1)
+          .some((p, i) => Math.abs(p.x - points[i].x) > 0.01 && Math.abs(p.y - points[i].y) > 0.01)
+      )
+        bent++
+      length += routeLength(points) + 22 * edge.vertices.length
+    }
+    return [through, crossings, overlap, bent, length]
+  }
+  const better = (a: number[], b: number[]) => {
+    const first = a.findIndex((value, i) => Math.abs(value - b[i]) > 0.01)
+    return first >= 0 && a[first] < b[first]
+  }
+  const straight = {
+    ...doc,
+    edges: edges.map((edge) =>
+      edited.has(edge.id)
+        ? {
+            ...edge,
+            routing: 'straight' as const,
+            vertices: [],
+            sourceAnchor: { mode: 'auto' as const },
+            targetAnchor: { mode: 'auto' as const },
+          }
+        : edge,
+    ),
+  }
+  const endpoints = new Set(
+    edges.filter((edge) => selected.has(edge.id)).flatMap((e) => [e.source, e.target]),
+  )
+  const gutters = doc.nodes
+    .filter((node) => endpoints.has(node.id) || !node.parentId)
+    .sort((a, b) => Number(endpoints.has(b.id)) - Number(endpoints.has(a.id)))
+    .slice(0, 20)
+    .map((node) => ({ ...node, ...worldPosition(node, doc.nodes) }))
+  const columns = [...new Set(gutters.flatMap((node) => [node.x - 40, node.x + node.width + 40]))]
+  const rows = [...new Set(gutters.flatMap((node) => [node.y - 40, node.y + node.height + 40]))]
+  const orthogonal = (avoidCrossings: boolean, reverse = false) => {
+    const ordered = reverse ? straight.edges.toReversed() : straight.edges
+    const candidate = { ...straight, edges: ordered.map((edge) => ({ ...edge })) }
+    routeOrthogonal(candidate, columns, rows, selected, avoidCrossings)
+    return candidate
+  }
+  let best = { ...doc, edges }
+  let bestScore = score(best)
+  const consider = (candidate: Diagram) => {
+    const rank = score(candidate)
+    if (!better(rank, bestScore)) return
+    best = candidate
+    bestScore = rank
+  }
+  consider(straight)
+  consider(orthogonal(false))
+  if (['component', 'state'].includes(doc.diagramType) && selected.size <= 6 && doc.nodes.length <= 32) {
+    if (bestScore.slice(0, 3).some(Boolean)) consider(orthogonal(true))
+    if (selected.size > 1 && bestScore.slice(0, 3).some(Boolean)) consider(orthogonal(true, true))
+  }
+  const replacements = new Map(best.edges.map((edge) => [edge.id, edge]))
+  doc.edges = doc.edges.map((edge) => {
+    if (!selected.has(edge.id)) return edge
+    const next = replacements.get(edge.id)!
+    return positionedLabels.has(edge.id) ? { ...next, labelPosition: edge.labelPosition } : next
+  })
+}
 
 export function routeEditedComponentEdge(doc: Diagram, edge: DiagramEdge) {
   edge.vertices = []
@@ -78,29 +205,67 @@ export function routeEditedComponentEdge(doc: Diagram, edge: DiagramEdge) {
   }
 }
 
-export function routeEditedActivity(previous: Diagram, doc: Diagram, ids: ReadonlySet<string>) {
-  if (!ids.size || ids.size > 8 || doc.edges.length > 55) return
+export function routeEditedActivity(
+  previous: Diagram,
+  doc: Diagram,
+  ids: ReadonlySet<string>,
+  positionedLabels: ReadonlySet<string>,
+) {
+  const earlierNodes = new Map(previous.nodes.map((node) => [node.id, node]))
+  const moved = new Set(
+    doc.nodes.flatMap((node) => {
+      const prior = earlierNodes.get(node.id)
+      return !prior ||
+        prior.width !== node.width ||
+        prior.height !== node.height ||
+        !samePoint(worldPosition(prior, previous.nodes), worldPosition(node, doc.nodes))
+        ? [node.id]
+        : []
+    }),
+  )
+  if (!ids.size && !moved.size) return
+  const flows = doc.edges.filter((edge) => edge.kind === 'controlFlow')
+  const directlyAffected = (edge: DiagramEdge) =>
+    ids.has(edge.id) || moved.has(edge.source) || moved.has(edge.target)
+  const skipped = '受影响的流程较复杂，请在预览中核对连线后再应用。'
+  if (
+    doc.nodes.length > 80 ||
+    doc.edges.length > 55 ||
+    doc.edges.reduce((sum, edge) => sum + edge.vertices.length, 0) > 400
+  )
+    return flows.some(directlyAffected) ? skipped : undefined
   const earlierEdges = new Map(previous.edges.map((e) => [e.id, e]))
-  const changed = doc.edges.filter((e) => {
-    if (e.kind !== 'controlFlow') return false
-    if (ids.has(e.id)) return true
-    const earlier = earlierEdges.get(e.id)
-    return earlier && crossesNode(doc, e) && !crossesNode(previous, earlier)
+  const changed = flows.filter((edge) => {
+    if (directlyAffected(edge)) return true
+    const prior = earlierEdges.get(edge.id)
+    return moved.size && prior && crossesNode(doc, edge) && !crossesNode(previous, prior)
   })
-  if (!changed.length || changed.length > 8) return
+  if (!changed.length) return
+  if (changed.length > 16) return skipped
   const eligible = new Set(changed.map((e) => e.id))
   const score = (drawing: Diagram) => {
     const { crossings, overlap } = measureAiRoutes(drawing)
-    return [drawing.edges.filter((e) => crossesNode(drawing, e)).length, crossings, overlap]
+    let length = 0
+    let bends = 0
+    for (const edge of drawing.edges) {
+      if (!eligible.has(edge.id)) continue
+      length += routeLength(routePoints(drawing, edge))
+      bends += edge.vertices.length
+    }
+    return [
+      drawing.edges.filter((e) => crossesNode(drawing, e)).length,
+      crossings,
+      overlap,
+      length + 24 * bends,
+    ]
   }
   const before = score(doc)
-  if (before.every((n) => n === 0)) return
   const better = (a: number[], b: number[]) => {
     const i = a.findIndex((n, index) => Math.abs(n - b[index]) > 0.001)
     return i !== -1 && a[i] < b[i]
   }
-  const routed = { ...doc, edges: doc.edges.filter((e) => e.kind === 'controlFlow').map((e) => ({ ...e })) }
-  routeActivity(routed, new Map())
+  const routed = { ...doc, edges: flows.map((edge) => ({ ...edge })) }
+  routeActivity(routed, new Map(), eligible)
   const alternatives = new Map(routed.edges.map((e) => [e.id, e]))
   const candidate = {
     ...doc,
@@ -116,6 +281,10 @@ export function routeEditedActivity(previous: Diagram, doc: Diagram, ids: Readon
     if (better(score(refinements), score(best))) best = refinements
   } catch {
     // A valid route can still require manual adjustment when the surrounding paths are fixed.
+  }
+  for (const edge of best.edges) {
+    if (!eligible.has(edge.id) || !positionedLabels.has(edge.id)) continue
+    edge.labelPosition = changed.find(({ id }) => id === edge.id)!.labelPosition
   }
   doc.edges = best.edges
 }

@@ -1659,11 +1659,21 @@ export class CanvasAdapter {
   zoom(delta: number) {
     this.graph.zoom(delta, { minScale: this.readOnly ? 0.05 : 0.2, maxScale: 2.5 })
   }
-  focus(ids: string[]) {
+  focus(ids: string[], padding?: number) {
     const cells = ids.map((id) => this.graph.getCellById(id)).filter((c): c is Cell => !!c)
     if (!cells.length) return
     const box = this.graph.getCellsBBox(cells)
-    if (box) this.graph.centerPoint(box.center.x, box.center.y)
+    if (!box) return
+    const { x, y } = box.center
+    if (padding !== undefined) {
+      const width = Math.max(32, box.width),
+        height = Math.max(32, box.height)
+      this.graph.zoomToRect(
+        { x: x - width / 2, y: y - height / 2, width, height },
+        { padding, minScale: this.readOnly ? 0.05 : 0.2, maxScale: 1 },
+      )
+    }
+    this.graph.centerPoint(x, y)
   }
   fit(padding = this.themed ? 24 : 60) {
     this.graph.zoomToFit({ padding, maxScale: 1, minScale: this.readOnly ? 0.05 : 0.2 })

@@ -26,32 +26,36 @@ export function insertSequenceGap(doc: Diagram, edgeId: string, gap = SEQUENCE.g
   const selected = doc.edges.find((e) => e.id === edgeId)
   if (selected?.messageY === undefined || !Number.isFinite(gap) || gap <= 0)
     throw Error('请选择消息并提供有效间隔')
-  const cut = messageBottom(selected)
-  const messages = doc.edges.filter((edge) => edge.messageY !== undefined)
-  if (messages.some((e) => e.source === e.target && e.messageY! <= cut && messageBottom(e) > cut))
+  openSequenceGap(doc, messageBottom(selected), gap, selected.id, false)
+}
+
+export function openSequenceGap(doc: Diagram, cut: number, gap: number, exclude: string, inclusive = true) {
+  const messages = doc.edges.filter((e) => e.messageY !== undefined && e.id !== exclude)
+  const shifts = (y: number) => y > cut || (inclusive && y === cut)
+  if (messages.some((e) => e.source === e.target && !shifts(e.messageY!) && messageBottom(e) > cut))
     throw Error('切线经过另一个自调用，请选择其后的消息')
   for (const n of doc.nodes) {
     if (n.activations)
       for (const a of n.activations) {
         const start = n.y + a.start,
           end = n.y + a.end
-        if (end > cut || start >= cut) {
+        if (shifts(end) || start >= cut) {
           if (n.locked) throw Error('空隙涉及锁定的激活区，请先解锁生命线')
           if (start >= cut) a.start += gap
           a.end += gap
         }
       }
-    if (n.fragment && n.y + n.height > cut) {
+    if (n.fragment && shifts(n.y + n.height)) {
       if (n.locked) throw Error('空隙涉及锁定片段，请先解锁')
       if (n.y >= cut) n.y += gap
       else {
-        if (cut < n.y + 40) throw Error('切线经过片段标题，请选择内容区中的消息')
+        if (!inclusive && cut < n.y + 40) throw Error('切线经过片段标题，请选择内容区中的消息')
         n.height += gap
         if (n.y + n.fragment.divider >= cut) n.fragment.divider += gap
       }
     }
   }
-  for (const e of messages) if (e.messageY! > cut) e.messageY! += gap
+  for (const e of messages) if (shifts(e.messageY!)) e.messageY! += gap
   for (const n of doc.nodes.filter((n) => n.kind === 'lifeline')) {
     const bottom = Math.max(
       n.y + n.height,

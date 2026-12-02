@@ -174,6 +174,7 @@ export function CrossDiagramReview({
                         .filter(({ action }) => action !== '删除')
                         .map(({ id }) => id)}
                       onError={setRenderError}
+                      checkRoutes
                     />
                     <h4 className="ai-cross-change-heading">修改内容</h4>
                     <ul className="ai-change-list" aria-label="修改内容">

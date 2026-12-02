@@ -28,6 +28,7 @@ import { findDraftOmissions } from '../src/generation/ai-draft-coverage'
 import {
   assertLocalSelection,
   buildLocalEdit,
+  clarifySequenceReferences,
   describeLocalCanvas,
   localOperationsSchema,
   resolveSelectedLayout,
@@ -36,6 +37,7 @@ import {
   resolveObjectSlotEdit,
   resolveCommunicationEdit,
   resolveCompositeReconnect,
+  resolveComponentInterfaceReconnect,
   resolveSelectedContainment,
 } from '../src/generation/ai-local-edit'
 import { readDraftJson } from '../src/generation/structured-draft'
@@ -395,6 +397,7 @@ export async function generateWithAi(
       resolveObjectSlotEdit(request.prompt, request.current.canvas) ??
       resolveSelectedRename(request.prompt, request.current.canvas) ??
       resolveSelectedContainment(request.prompt, request.current.canvas) ??
+      resolveComponentInterfaceReconnect(request.prompt, request.current.canvas) ??
       resolveSelectedReconnect(request.prompt, request.current.canvas) ??
       resolveSelectedLayout(request.prompt, request.current.canvas)
     if (result) return result
@@ -656,6 +659,8 @@ export async function generateWithAi(
         if (request.current?.canvas) {
           const operations = localOperationsSchema.parse(answer.operations)
           assertLocalSelection(request.prompt, request.current.canvas.selected, operations)
+          const question = clarifySequenceReferences(request.prompt, request.current.canvas, operations)
+          if (question) return { action: 'question' as const, message: question }
           const candidate = buildLocalEdit(request.current.canvas.document, operations)
           const kind = candidate.document.diagramType
           const coverageWarnings =

@@ -1890,6 +1890,46 @@
 .ai-drawing-panel .ai-warnings summary {
   color: var(--wb-label);
 }
+.ai-route-issues {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--wb-line);
+  background: var(--wb-control);
+  color: var(--wb-label);
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+.ai-route-issues summary {
+  cursor: pointer;
+}
+.ai-route-issues ul {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  max-height: 120px;
+  overflow: auto;
+  margin: 8px 0 0;
+  padding: 2px;
+  list-style: none;
+}
+.ai-route-issues .button {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 12px;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ai-route-issues .button[aria-pressed='true'],
+.ai-route-issues .button[aria-pressed='true']:hover {
+  border-color: var(--wb-warning);
+}
+.ai-drawing-panel .ai-preview-route-issue .aidraw-edge-ink {
+  stroke: var(--wb-warning);
+  stroke-width: 3.5;
+}
 .workspace-root :is(.studio-node-title, .property-section) {
   color: var(--wb-ink);
   border-color: var(--wb-line);

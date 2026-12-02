@@ -25,15 +25,27 @@ import {
 } from '../core/containment'
 import { rerouteMovedNestedLinks } from '../core/nested-routing'
 import { canConnect, edgeCaption, edgeDiagramType, isSequenceRelation } from '../core/uml'
-import { messageBottom, messageRange, SEQUENCE } from '../core/constraints'
 import { contentSize, instanceTitle, memberText } from '../core/notation'
 import { assignLane, fitsLane, laneBounds, SWIMLANE } from '../core/swimlanes'
 import { inspectDrawing } from '../core/checks'
 import type { EditorEngine } from '../core/editor'
 import type { Candidate } from './compile'
-import { routeEditedActivity, routeEditedComponentEdge, separateAiLines } from './ai-local-routing'
+import {
+  routeEditedActivity,
+  routeEditedComponentEdge,
+  routeEditedStructure,
+  separateAiLines,
+} from './ai-local-routing'
 import { measureAiRoutes } from './ai-route-checks'
 import { applyLayoutOperation, layoutOperations } from './ai-local-layout'
+import {
+  positionSequenceMessage,
+  sequenceBranches,
+  sequenceCaptionConflicts,
+  sequenceGuard,
+  sequenceMessages,
+} from './ai-local-sequence'
+import { assertLocalStateChanges } from './ai-local-state'
 import {
   addCommunicationMessage,
   communicationMessageSchema,
@@ -45,7 +57,7 @@ import {
   isCompositeConnector,
   syncCompositePorts,
 } from '../core/composite'
-import { routeCompositeConnectors } from '../core/orthogonal-layout'
+import { positionStateTransitionCaptions, routeCompositeConnectors, stateCaptionConflicts } from '../core/orthogonal-layout'
 import {
   profileAttributeSchema,
   profileAttributeText,
@@ -90,6 +102,7 @@ const memberFields = z
   })
   .strict()
 const ordering = { reference: id, side: z.enum(['before', 'after']) }
+const branch = z.object({ fragment: id, operand: z.enum(['first', 'second']) }).strict()
 
 export const localOperationsSchema = z
   .array(
@@ -98,7 +111,15 @@ export const localOperationsSchema = z
       z
         .object({ type: z.literal('addNode'), id: newId, kind: nodeKindSchema, name, near: id.optional() })
         .strict(),
-      z.object({ type: z.literal('reconnect'), id, source: id.optional(), target: id.optional() }).strict(),
+      z
+        .object({
+          type: z.literal('reconnect'),
+          id,
+          source: id.optional(),
+          target: id.optional(),
+          provider: id.optional(),
+        })
+        .strict(),
       z
         .object({
           type: z.literal('addRelation'),
@@ -108,6 +129,7 @@ export const localOperationsSchema = z
           target: id,
           fields: edgeFields.omit({ kind: true }).optional(),
           order: z.object(ordering).strict().optional(),
+          branch: branch.optional(),
         })
         .strict(),
       z.object({ type: z.literal('removeRelation'), id }).strict(),
@@ -204,7 +226,15 @@ export const localOperationsSchema = z
           fields: z.object({ entry: text.optional(), do: text.optional(), exit: text.optional() }).strict(),
         })
         .strict(),
-      z.object({ type: z.literal('moveMessage'), id, ...ordering }).strict(),
+      z
+        .object({
+          type: z.literal('moveMessage'),
+          id,
+          reference: ordering.reference.optional(),
+          side: ordering.side.optional(),
+          branch: branch.nullable().optional(),
+        })
+        .strict(),
       z
         .object({
           type: z.literal('editFragment'),
@@ -239,12 +269,88 @@ export function assertLocalSelection(prompt: string, selection: string[], operat
   }
   const touchesSelection = operations.some((op) => {
     if ('ids' in op) return op.ids.some((id) => selected.has(id))
-    if (op.type === 'addRelation') return selected.has(op.source) || selected.has(op.target)
+    if (op.type === 'addRelation')
+      return (
+        selected.has(op.source) ||
+        selected.has(op.target) ||
+        (!!op.order && selected.has(op.order.reference)) ||
+        (!!op.branch && selected.has(op.branch.fragment))
+      )
     if (op.type === 'addNode') return !!op.near && selected.has(op.near)
     return selected.has(op.id)
   })
   if (!touchesSelection)
     throw Error('指令引用了画布选区，但操作没有指向任何已选对象。请核对选区或向用户澄清。')
+}
+
+export function clarifySequenceReferences(
+  prompt: string,
+  { document, selected }: z.infer<typeof localCanvasSchema>,
+  operations: Operation[],
+) {
+  if (document.diagramType !== 'sequence') return
+  const messages = sequenceMessages(document)
+  const knownScopes = new Map(messages.map((message) => [message.id, sequenceBranches(document, message)]))
+  const quoted = new Set(
+    Array.from(prompt.matchAll(/[「“"'《]([^」”"'》]+)[」”"'》]/gu), (match) => match[1]),
+  )
+  const mentioned = (labels: (string | undefined)[]) => {
+    const matches = [...new Set(labels)].filter((label): label is string => !!label && prompt.includes(label))
+    return matches.filter(
+      (label) => quoted.has(label) || !matches.some((other) => other !== label && other.includes(label)),
+    )
+  }
+  const guards = mentioned(
+    document.nodes.flatMap(({ fragment }) => (fragment ? [fragment.guard, fragment.elseGuard] : [])),
+  )
+  const explicitGuards = guards.filter((guard) => quoted.has(guard) || prompt.includes(`${guard}分支`))
+  const participants = mentioned(document.nodes.filter(({ kind }) => kind === 'lifeline').map(({ label }) => label))
+  const selection = /选中|这条消息/u.test(prompt) ? selected : []
+  const nameOf = (id: string) => document.nodes.find((node) => node.id === id)?.label
+  for (const op of operations) {
+    const order = op.type === 'addRelation' ? op.order?.reference : op.type === 'moveMessage' ? op.reference : undefined
+    const branch = 'branch' in op ? op.branch : undefined
+    if (op.type === 'addRelation' && isSequenceRelation(op.kind)) {
+      const scope = branch ? [branch] : knownScopes.get(order ?? '') ?? []
+      if (explicitGuards.length === 1 && /分支|条件/u.test(prompt) && !/片段外/u.test(prompt) &&
+          !scope.some((item) => sequenceGuard(document, item) === explicitGuards[0]))
+        return `这条消息应放在「${explicitGuards[0]}」分支内吗？请确认参考消息或分支条件。`
+      knownScopes.set(op.id, scope)
+    }
+    const ids = op.type === 'addRelation' ? [order] : ['id' in op ? op.id : undefined, order]
+    for (const id of ids) {
+      const target = messages.find((edge) => edge.id === id)
+      if (!target) continue
+      const sameName = messages.filter((edge) => (edge.label ?? '').trim() === (target.label ?? '').trim())
+      if (sameName.length < 2) continue
+      const useSelection = !(op.type === 'moveMessage' && id === order) &&
+        sameName.some(({ id }) => selection.includes(id))
+      const candidates = sameName.filter((edge) => {
+        if (useSelection) return selection.includes(edge.id)
+        const ordinal = messages.indexOf(edge) + 1
+        if (/(?:第\s*\d+\s*条消息)/u.test(prompt))
+          return new RegExp(`第\\s*${ordinal}\\s*条消息`, 'u').test(prompt)
+        const inGuard = sequenceBranches(document, edge).some((branch) => guards.includes(sequenceGuard(document, branch) ?? ''))
+        return (!guards.length || inGuard) &&
+          participants.every((label) => [nameOf(edge.source), nameOf(edge.target)].includes(label))
+      })
+      if (candidates.length !== 1 || candidates[0].id !== id)
+        return `有多条「${target.label || '未命名'}」消息。请选中目标消息，或指明它所在的分支、生命线或图中的消息序号。`
+    }
+    if (op.type !== 'addRelation' && op.type !== 'moveMessage' && op.type !== 'editFragment') continue
+    if (op.type === 'editFragment' ? !guards.length : !branch) continue
+    const guard = branch && sequenceGuard(document, branch)
+    const matched = document.nodes.flatMap(({ id, fragment }) => fragment
+      ? [fragment.guard, ...(fragment.operator === 'alt' || fragment.operator === 'par' ? [fragment.elseGuard] : [])]
+        .filter((condition) => op.type === 'editFragment' ? guards.includes(condition) : !!guard && guard === condition)
+        .map(() => id)
+      : [])
+    const target = branch ? branch.fragment : op.id
+    const namedReference = order && messages.some(({ id, label }) => id === order && !!label &&
+      prompt.includes(label) && messages.filter((edge) => edge.label === label).length === 1)
+    if (matched.length > 1 && !(selection.includes(target) && matched.filter((id) => id === target).length === 1) && !namedReference)
+      return '有多个组合片段使用这个条件。请选中目标片段，或指出这个分支里的一条消息。'
+  }
 }
 
 export const localCanvasSchema = z
@@ -367,6 +473,63 @@ export function resolveSelectedReconnect(prompt: string, canvas: z.infer<typeof 
     return {
       action: 'reply' as const,
       message: error instanceof Error ? error.message : '这个端点无法改接到所选图形。',
+    }
+  }
+}
+
+export function resolveComponentInterfaceReconnect(
+  prompt: string,
+  { document, selected }: z.infer<typeof localCanvasSchema>,
+) {
+  if (document.diagramType !== 'component') return
+  const match =
+    /^(?:请\s*)?(?:把|将)\s*(?:(?:这(?:条|根)|选中(?:的)?(?:这(?:条|根))?)\s*(?:连线|关系|线)(?:的)?\s*(?:终点|目标端)?|「([^」]+)」\s*(?:所用的|使用的|用的|依赖的)\s*「([^」]+)」)\s*(?:改接到|改连到|重新接到|改接至)\s*「([^」]+)」\s*(?:提供|实现)的\s*「([^」]+)」[。！!]?$/u.exec(
+      prompt.trim(),
+    )
+  if (!match) return
+  const [, consumerName, oldName, providerName, interfaceName] = match
+  const nodes = new Map(document.nodes.map((node) => [node.id, node]))
+  const links = document.edges.filter(
+    ({ id, kind, source, target }) =>
+      ['usage', 'dependency'].includes(kind) &&
+      nodes.get(source)?.kind === 'component' &&
+      (consumerName
+        ? nodes.get(source)?.label === consumerName &&
+          nodes.get(target)?.kind === 'interface' &&
+          nodes.get(target)?.label === oldName
+        : selected.includes(id)),
+  )
+  if (links.length !== 1)
+    return { action: 'question' as const, message: '请在画布上只选中要改接的组件使用线或依赖线。' }
+  const providers = document.nodes.filter((node) => node.kind === 'component' && node.label === providerName)
+  if (providers.length !== 1)
+    return { action: 'question' as const, message: `请确认名为「${providerName}」的提供方组件。` }
+  const [provider] = providers
+  const implemented = new Set(
+    document.edges
+      .filter((edge) => edge.kind === 'realization' && edge.source === provider.id)
+      .map((edge) => edge.target),
+  )
+  const targets = document.nodes.filter(
+    (node) => node.kind === 'interface' && node.label === interfaceName && implemented.has(node.id),
+  )
+  if (targets.length !== 1)
+    return {
+      action: 'question' as const,
+      message: targets.length
+        ? `「${providerName}」实现了多个同名「${interfaceName}」，请先区分接口名称。`
+        : `图中未找到从「${providerName}」指向「${interfaceName}」的实现关系，请确认目标接口。`,
+    }
+  const operations: Operation[] = [
+    { type: 'reconnect', id: links[0].id, target: targets[0].id, provider: provider.id },
+  ]
+  try {
+    buildLocalEdit(document, operations)
+    return { action: 'edit' as const, operations }
+  } catch (error) {
+    return {
+      action: 'reply' as const,
+      message: error instanceof Error ? error.message : '无法改接这条接口关系。',
     }
   }
 }
@@ -623,7 +786,11 @@ export function describeLocalCanvas(canvas: z.infer<typeof localCanvasSchema>, g
       priority.add(e.target)
     }
   const nodes = doc.nodes.toSorted((a, b) => Number(priority.has(b.id)) - Number(priority.has(a.id)))
-  const edges = doc.edges.toSorted((a, b) => Number(priority.has(b.id)) - Number(priority.has(a.id)))
+  const messageOrder = new Map(sequenceMessages(doc).map((edge, index) => [edge.id, index + 1]))
+  const edges = doc.edges.toSorted((a, b) =>
+    Number(priority.has(b.id)) - Number(priority.has(a.id)) ||
+    (messageOrder.get(a.id) ?? Infinity) - (messageOrder.get(b.id) ?? Infinity),
+  )
   const limit = 90
   const context = {
     selected,
@@ -664,6 +831,10 @@ export function describeLocalCanvas(canvas: z.infer<typeof localCanvasSchema>, g
       source: e.source,
       target: e.target,
       y: e.messageY,
+      ...(messageOrder.has(e.id) && {
+        sequence: messageOrder.get(e.id),
+        branches: sequenceBranches(doc, e).map((branch) => ({ ...branch, guard: sequenceGuard(doc, branch) })),
+      }),
       label: e.label,
       messages: e.messages,
       guard: e.guard,
@@ -777,7 +948,7 @@ function placeNode(doc: Diagram, operation: Extract<Operation, { type: 'addNode'
         : parent
           ? { x: 28, y: 64 }
           : reference && near
-            ? { x: reference.x + near.width + 36, y: reference.y }
+            ? { x: reference.x + near.width + (operation.kind === 'state' ? 216 : 36), y: reference.y }
             : { x: 32, y: 32 }
   const collides = (x: number, y: number) =>
     siblings.some(
@@ -800,38 +971,6 @@ function placeNode(doc: Diagram, operation: Extract<Operation, { type: 'addNode'
   throw Error('找不到足够空间放置新图形，请先腾出位置。')
 }
 
-function messagePosition(
-  doc: Diagram,
-  edge: DiagramEdge,
-  order?: { reference: string; side: 'before' | 'after' },
-) {
-  const all = doc.edges
-    .filter((e) => e.messageY !== undefined && e.id !== edge.id)
-    .toSorted((a, b) => a.messageY! - b.messageY! || a.id.localeCompare(b.id))
-  const reference = order ? find(all, order.reference, '参考消息') : undefined
-  const slot = reference ? all.indexOf(reference) + Number(order?.side === 'after') : all.length
-  const { min, max } = messageRange(doc, edge)
-  const before = all[slot - 1]
-  const after = all[slot]
-  const low = Math.max(min, before ? messageBottom(before) + 24 : min)
-  const high = Math.min(
-    max,
-    after ? after.messageY! - 24 - (edge.source === edge.target ? SEQUENCE.selfHeight : 0) : max,
-  )
-  if (low > high) throw Error('相邻消息的时间间隔不足，请在画布上先留出一行。')
-  if (edge.messageY !== undefined && edge.messageY >= low && edge.messageY <= high) return edge.messageY
-  const next = after ? Math.round((low + high) / 2) : low
-  if (edge.messageY !== undefined) {
-    const region = (y: number) =>
-      doc.nodes
-        .filter((n) => n.fragment)
-        .map((n) => (y < n.y || y >= n.y + n.height ? 0 : y < n.y + n.fragment!.divider ? 1 : 2))
-    if (JSON.stringify(region(next)) !== JSON.stringify(region(edge.messageY)))
-      throw Error('移动会跨越组合片段或分支边界，请先确认片段范围。')
-  }
-  return next
-}
-
 function checkRelation(doc: Diagram, edge: DiagramEdge) {
   if (edge.kind === 'freeLine') {
     if (edge.source && edge.source === edge.target) throw Error('自由线的两个端点不能接在同一个图形。')
@@ -839,11 +978,17 @@ function checkRelation(doc: Diagram, edge: DiagramEdge) {
   }
   const a = find(doc.nodes, edge.source, '起点'),
     b = find(doc.nodes, edge.target, '终点')
-  if (!canConnect(doc.diagramType, a.kind, b.kind, edge.kind, a.id === b.id))
+  const type = edgeDiagramType(doc, edge)
+  if (edge.kind === 'transition' && a.kind === 'stateFinal')
+    throw Error('最终状态不能有出线。')
+  if (!canConnect(doc.diagramType, a.kind, b.kind, edge.kind, a.id === b.id)) {
+    if (type === 'component' && ['usage', 'realization'].includes(edge.kind))
+      throw Error('组件图的使用和实现关系应从组件指向独立接口。')
+    if (type === 'class' && edge.kind === 'realization') throw Error('类图的实现关系应从类指向接口。')
     throw Error('关系与起点或终点类型不匹配。')
+  }
   if (isCompositeConnector(edge.kind) && !canConnectComposite(doc, edge))
     throw Error('组装连接需要同一外框内的不同部件，委派连接需要外层端口和内部部件。')
-  const type = edgeDiagramType(doc, edge)
   if (type === 'state' && a.kind === 'stateInitial' && (edge.trigger || edge.guard || edge.effect))
     throw Error('初始状态的转移不能带触发、条件或效果。')
   if (type === 'state' && a.kind === 'choice' && edge.trigger)
@@ -904,6 +1049,13 @@ function patchRelation(doc: Diagram, edge: DiagramEdge, fields: z.infer<typeof e
     throw Error('该关系不支持指定的文字或多重性字段。')
   if (fields.label !== undefined && ['include', 'extend', 'transition'].includes(kind))
     throw Error('用例包含／扩展采用固定标注，状态转移请使用触发、条件和效果字段。')
+  if (
+    kind !== edge.kind &&
+    ['aggregation', 'composition'].includes(kind) &&
+    !fields.wholeEnd &&
+    !edge.wholeEnd
+  )
+    throw Error('请指定聚合或组合的整体端。')
   for (const m of [fields.sourceMultiplicity, fields.targetMultiplicity]) {
     if (!m?.trim()) continue
     if (
@@ -1000,6 +1152,7 @@ export function buildLocalEdit(
   }
   const touchedEdges = new Set<string>()
   const reroute = new Set<string>()
+  const expectedProviders = new Map<string, string>()
   for (const op of operations.data) {
     if (
       op.type === 'alignNodes' ||
@@ -1023,13 +1176,17 @@ export function buildLocalEdit(
       if (op.kind === 'freeLine') throw Error('请使用图形之间的 UML 关系，或在画布添加自由线。')
       reserve(op.id)
       const edge = { ...makeEdge(op.source, op.target, op.kind), id: op.id }
+      if (['aggregation', 'composition'].includes(op.kind) && !op.fields?.wholeEnd)
+        throw Error('新增聚合或组合时请指定整体端。')
       if (op.fields) patchRelation(doc, edge, op.fields)
-      if (isSequenceRelation(edge.kind)) edge.messageY = messagePosition(doc, edge, op.order)
-      else if (op.order) throw Error('仅时序消息支持顺序定位。')
+      if (isSequenceRelation(edge.kind)) positionSequenceMessage(doc, edge, op)
+      else if (op.order || op.branch) throw Error('仅时序消息支持顺序或分支定位。')
       doc.edges.push(edge)
       touchedEdges.add(op.id)
       if (
         edge.kind === 'controlFlow' ||
+        edge.kind === 'transition' ||
+        doc.diagramType === 'class' ||
         isCompositeConnector(edge.kind) ||
         ['component', 'deployment', 'package', 'object', 'communication', 'profile'].includes(
           edgeDiagramType(doc, edge),
@@ -1048,6 +1205,7 @@ export function buildLocalEdit(
       op.type === 'removeCommunicationMessage'
     ) {
       const edge = find(doc.edges, op.id, '连线')
+      const previous = { ...edge }
       touchedEdges.add(op.id)
       if (op.type === 'removeRelation') doc.edges = doc.edges.filter((e) => e !== edge)
       else if (op.type === 'addCommunicationMessage') {
@@ -1063,12 +1221,25 @@ export function buildLocalEdit(
         if (op.type === 'removeCommunicationMessage')
           edge.messages = edge.messages.filter((item) => item !== message)
         else Object.assign(message, op.fields)
-      } else if (op.type === 'editRelation') patchRelation(doc, edge, op.fields)
-      else if (op.type === 'moveMessage') {
+      } else if (op.type === 'editRelation') {
+        const kind = edge.kind
+        patchRelation(doc, edge, op.fields)
+        if (isSequenceRelation(edge.kind) && edge.label !== previous.label)
+          positionSequenceMessage(doc, edge, { previous })
+        if ((doc.diagramType === 'class' || doc.diagramType === 'component') && edge.kind !== kind)
+          reroute.add(edge.id)
+      } else if (op.type === 'moveMessage') {
         if (!isSequenceRelation(edge.kind)) throw Error('只有时序消息可以调整顺序。')
-        edge.messageY = messagePosition(doc, edge, op)
+        const { reference, side, branch } = op
+        if (!!reference !== !!side || (!reference && branch === undefined))
+          throw Error('请同时指定参考消息和前后顺序，或指定目标分支。')
+        positionSequenceMessage(doc, edge, { previous, branch, order: reference && side ? { reference, side } : undefined })
       } else {
         if (!op.source && !op.target) throw Error('请指定需要改接的起点或终点。')
+        if (op.provider) {
+          if (!op.target) throw Error('指定接口提供方时，请同时指定目标接口。')
+          expectedProviders.set(edge.id, op.provider)
+        }
         for (const end of ['source', 'target'] as const) {
           const to = op[end]
           if (to && edge[end] !== to) {
@@ -1076,7 +1247,8 @@ export function buildLocalEdit(
             edge[end] = to
             edge[`${end}Anchor`] = { mode: 'auto' }
             delete edge[`${end}Point`]
-            if (edge.kind === 'controlFlow') reroute.add(edge.id)
+            if (edge.kind === 'controlFlow' || edge.kind === 'transition' || doc.diagramType === 'class')
+              reroute.add(edge.id)
             if (isCompositeConnector(edge.kind)) reroute.add(edge.id)
             if (
               ['component', 'deployment', 'package', 'object', 'communication', 'profile'].includes(
@@ -1086,6 +1258,8 @@ export function buildLocalEdit(
               reroute.add(edge.id)
           }
         }
+        if (isSequenceRelation(edge.kind) && (edge.source !== previous.source || edge.target !== previous.target))
+          positionSequenceMessage(doc, edge, { previous })
       }
       continue
     }
@@ -1191,11 +1365,39 @@ export function buildLocalEdit(
       const height = contentSize(n).height
       if (height > n.height && nodesWithContent.has(n.id)) {
         if (n.locked) throw Error(`「${n.label}」的尺寸已锁定，内容需要更多高度。`)
+        if (doc.diagramType === 'class' && n.classifier) {
+          const below = doc.nodes.find(
+            (node) =>
+              node.id !== n.id &&
+              node.classifier &&
+              n.x < node.x + node.width &&
+              n.x + n.width > node.x &&
+              n.y + n.height < node.y + node.height &&
+              n.y + height > node.y,
+          )
+          if (below) throw Error(`「${n.label}」展开后会挡住「${below.label}」，请先留出空间。`)
+        }
         assertStereotypeGrowthFits(doc, n, height)
         n.height = height
       }
     }
   for (const edge of doc.edges) if (touchedEdges.has(edge.id)) checkRelation(doc, edge)
+  for (const [edgeId, providerId] of expectedProviders) {
+    const edge = find(doc.edges, edgeId, '接口关系')
+    const provider = find(doc.nodes, providerId, '提供方')
+    const target = find(doc.nodes, edge.target, '目标接口')
+    if (
+      edgeDiagramType(doc, edge) !== 'component' ||
+      !['usage', 'dependency'].includes(edge.kind) ||
+      find(doc.nodes, edge.source, '使用方').kind !== 'component' ||
+      provider.kind !== 'component' ||
+      target.kind !== 'interface' ||
+      !doc.edges.some(
+        (link) => link.kind === 'realization' && link.source === provider.id && link.target === target.id,
+      )
+    )
+      throw Error(`请确认「${provider.label}」提供该目标接口，并核对使用方与接口间的连线方向。`)
+  }
   syncCompositePorts(doc)
   const structural = doc.edges.filter((edge) => reroute.has(edge.id) && isCompositeConnector(edge.kind))
   if (structural.length) {
@@ -1215,10 +1417,35 @@ export function buildLocalEdit(
     )
   )
     rerouteMovedNestedLinks(validated, doc)
-  if (doc.diagramType === 'activity') routeEditedActivity(validated, doc, reroute)
+  const layoutWarnings: string[] = []
+  const positionedLabels = new Set(
+    operations.data.flatMap((op) => (op.type === 'positionLabel' ? [op.id] : [])),
+  )
+  if (doc.diagramType === 'state') assertLocalStateChanges(validated, doc)
+  if (['activity', 'class', 'component', 'state'].includes(doc.diagramType)) {
+    const warning =
+      doc.diagramType === 'activity'
+        ? routeEditedActivity(validated, doc, reroute, positionedLabels)
+        : routeEditedStructure(validated, doc, reroute, positionedLabels)
+    if (warning) layoutWarnings.push(warning)
+  }
+  if (doc.diagramType === 'state' && doc.edges.length <= 55 && doc.nodes.length <= 80) {
+    const labels = new Set([...touchedEdges].filter((id) => !positionedLabels.has(id)))
+    if (labels.size && positionStateTransitionCaptions(doc, labels))
+      layoutWarnings.push('部分状态转移标注空间不足，请在预览中核对。')
+    const previous = new Set(stateCaptionConflicts(original).map(({ id }) => id))
+    for (const { id, caption } of stateCaptionConflicts(doc))
+      if (!previous.has(id)) layoutWarnings.push(`状态转移标注「${caption}」可能与图形或其他标注重叠。`)
+  }
+  if (doc.diagramType === 'sequence') {
+    const previous = new Set(sequenceCaptionConflicts(original).map(({ id }) => id))
+    for (const { id, label } of sequenceCaptionConflicts(doc))
+      if (!previous.has(id)) layoutWarnings.push(`消息「${label}」的标注可能与中间生命线重叠。`)
+  }
   for (const edge of doc.edges.filter(
     (edge) =>
       reroute.has(edge.id) &&
+      doc.diagramType !== 'component' &&
       ['component', 'deployment', 'package', 'object', 'communication', 'profile'].includes(
         edgeDiagramType(doc, edge),
       ),
@@ -1257,6 +1484,7 @@ export function buildLocalEdit(
   const warnings = inspectDrawing(document)
     .filter((issue) => !previousIssues.has(issueKey(issue)))
     .map((issue) => issue.message)
+  warnings.push(...layoutWarnings)
   if (
     touchedEdges.size &&
     document.edges.length <= 100 &&
@@ -1274,12 +1502,30 @@ export function buildLocalEdit(
 }
 
 function describeChanges(before: Diagram, after: Diagram): Change[] {
+  const orderBefore = new Map(sequenceMessages(before).map(({ id }, index) => [id, index + 1]))
+  const orderAfter = new Map(sequenceMessages(after).map(({ id }, index) => [id, index + 1]))
+  const branchLabel = (doc: Diagram, e: DiagramEdge) =>
+    sequenceBranches(doc, e).map((branch) => `[${sequenceGuard(doc, branch) || '未命名分支'}]`).join(' / ') || '片段外'
   const name = (doc: Diagram, id: string) => {
     const node = doc.nodes.find((n) => n.id === id)
     return node ? (node.instance ? instanceTitle(node) : node.label || nodeNames[node.kind]) : '悬空'
   }
-  const edgeLabel = (doc: Diagram, e: DiagramEdge) =>
-    `${name(doc, e.source)} ${['communicationPath', 'objectLink', 'communicationLink'].includes(e.kind) ? '—' : '→'} ${name(doc, e.target)} · ${relationNames[e.kind]}${e.kind !== 'communicationLink' && edgeCaption(e) ? ' · ' + edgeCaption(e) : ''}`
+  const edgeLabel = (doc: Diagram, e: DiagramEdge) => {
+    const target = name(doc, e.target)
+    const providers =
+      edgeDiagramType(doc, e) === 'component' && ['usage', 'dependency'].includes(e.kind)
+        ? [
+            ...new Set(
+              doc.edges
+                .filter((edge) => edge.kind === 'realization' && edge.target === e.target)
+                .map((edge) => name(doc, edge.source)),
+            ),
+          ]
+        : []
+    const endpoint = providers.length ? `${target}（${providers.join('、')}提供）` : target
+    const caption = e.kind === 'usage' ? e.label?.replace(/^«use»\s*/iu, '') : edgeCaption(e)
+    return `${name(doc, e.source)} ${['communicationPath', 'objectLink', 'communicationLink'].includes(e.kind) ? '—' : '→'} ${endpoint} · ${relationNames[e.kind]}${e.kind !== 'communicationLink' && caption ? ' · ' + caption : ''}`
+  }
   const changes: Change[] = []
   for (const n of after.nodes) {
     const previous = before.nodes.find((old) => old.id === n.id)
@@ -1387,21 +1633,40 @@ function describeChanges(before: Diagram, after: Diagram): Change[] {
         communications.push(`删除 ${removed.number}: ${removed.label}`)
     const geometry =
       previous &&
-      (previous.routing !== e.routing || JSON.stringify(previous.vertices) !== JSON.stringify(e.vertices))
+      (previous.routing !== e.routing ||
+        JSON.stringify(previous.vertices) !== JSON.stringify(e.vertices) ||
+        JSON.stringify(previous.sourceAnchor) !== JSON.stringify(e.sourceAnchor) ||
+        JSON.stringify(previous.targetAnchor) !== JSON.stringify(e.targetAnchor))
         ? ' · 路径'
         : ''
-    const order = previous && previous.messageY !== e.messageY ? ' · 时间位置' : ''
+    const oldOrder = orderBefore.get(e.id)
+    const newOrder = orderAfter.get(e.id)
+    const order = newOrder === undefined ? '' :
+      ' · ' + (oldOrder !== undefined && oldOrder !== newOrder ? `第 ${oldOrder} 条 → ` : '') +
+      `第 ${newOrder} 条 · ${branchLabel(after, e)}` +
+      (previous && oldOrder === newOrder && previous.messageY !== e.messageY ? ' · 时间位置' : '')
     const caption =
       previous && JSON.stringify(previous.labelPosition) !== JSON.stringify(e.labelPosition)
         ? ' · 标签位置'
         : ''
-    const roles =
-      previous &&
-      ['sourceRole', 'targetRole', 'sourceMultiplicity', 'targetMultiplicity', 'wholeEnd'].some(
-        (key) => previous[key as keyof DiagramEdge] !== e[key as keyof DiagramEdge],
-      )
-        ? ' · 角色或多重性'
-        : ''
+    const ends =
+      edgeDiagramType(after, e) === 'class'
+        ? (['source', 'target'] as const).flatMap((end) => {
+            const changed = previous?.[end] !== e[end]
+            const role = e[`${end}Role`]
+            const count = e[`${end}Multiplicity`]
+            const details = [
+              (previous?.[`${end}Role`] !== role || (changed && role)) && `角色 ${role || '清除'}`,
+              (previous?.[`${end}Multiplicity`] !== count || (changed && count)) &&
+                `多重性 ${count || '清除'}`,
+            ].filter(Boolean)
+            return details.length
+              ? [`${end === 'source' ? '起点' : '终点'}「${name(after, e[end])}」${details.join('、')}`]
+              : []
+          })
+        : []
+    if (e.wholeEnd && (previous?.wholeEnd !== e.wholeEnd || previous?.[e.wholeEnd] !== e[e.wholeEnd]))
+      ends.push(`整体端「${name(after, e[e.wholeEnd])}」`)
     changes.push({
       id: e.id,
       action: previous ? '调整' : '新增',
@@ -1411,7 +1676,7 @@ function describeChanges(before: Diagram, after: Diagram): Change[] {
         label +
         geometry +
         order +
-        roles +
+        (ends.length ? ' · ' + ends.join('，') : '') +
         caption +
         (communications.length ? ` · ${communications.slice(0, 3).join('；')}` : ''),
     })
@@ -1425,13 +1690,19 @@ function describeChanges(before: Diagram, after: Diagram): Change[] {
   return changes
 }
 
-export function assertLocalEditBase(current: Diagram, base: Diagram) {
+export function localEditBaseError(current: Diagram, base: Diagram) {
   if (
-    current.id !== base.id ||
-    current.revision !== base.revision ||
-    JSON.stringify(current) !== JSON.stringify(base)
+    current !== base &&
+    (current.id !== base.id ||
+      current.revision !== base.revision ||
+      JSON.stringify(current) !== JSON.stringify(base))
   )
-    throw Error('原图纸已更新。请放弃这份预览，再对最新图纸发起修改。')
+    return '原图纸已更新。请放弃这份预览，再对最新图纸发起修改。'
+}
+
+export function assertLocalEditBase(current: Diagram, base: Diagram) {
+  const error = localEditBaseError(current, base)
+  if (error) throw Error(error)
 }
 
 export function applyLocalEdit(engine: EditorEngine, base: Diagram, candidate: LocalCandidate) {

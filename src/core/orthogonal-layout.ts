@@ -9,11 +9,12 @@ import {
 } from './model'
 import { containerInsets } from './containment'
 import { wrapLabel } from './text'
-import { edgeCaption } from './uml'
+import { edgeCaption, specialRoute } from './uml'
 import { isCompositeConnector, syncCompositePorts } from './composite'
 
 type Side = 'left' | 'right' | 'top' | 'bottom'
 type Segment = [Point, Point]
+type Box = Pick<DiagramNode, 'x' | 'y' | 'width' | 'height'>
 const directions: Record<Side, Point> = {
   left: { x: -1, y: 0 },
   right: { x: 1, y: 0 },
@@ -24,7 +25,7 @@ const sides = Object.keys(directions) as Side[]
 const distance = (a: Point, b: Point) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y)
 const segments = (points: Point[]): Segment[] => points.slice(1).map((p, i) => [points[i], p])
 const inside = (value: number, a: number, b: number) => value > Math.min(a, b) && value < Math.max(a, b)
-const boundsIntersect = ([a, b]: Segment, box: Pick<DiagramNode, 'x' | 'y' | 'width' | 'height'>, pad = 0) =>
+const boundsIntersect = ([a, b]: Segment, box: Box, pad = 0) =>
   Math.max(a.x, b.x) >= box.x - pad &&
   Math.min(a.x, b.x) <= box.x + box.width + pad &&
   Math.max(a.y, b.y) >= box.y - pad &&
@@ -47,6 +48,31 @@ function interference([a, b]: Segment, [c, d]: Segment, separateParallel: boolea
       Math.max(Math.min(a[axis], b[axis]), Math.min(c[axis], d[axis])),
   )
   return length * (gap < 0.001 ? 20 : 3)
+}
+
+function crossesSegment([a, b]: Segment, [c, d]: Segment) {
+  const ux = b.x - a.x,
+    uy = b.y - a.y,
+    vx = d.x - c.x,
+    vy = d.y - c.y
+  const det = ux * vy - uy * vx
+  if (Math.abs(det) < 0.001) return false
+  const x = c.x - a.x,
+    y = c.y - a.y
+  return inside((x * vy - y * vx) / det, 0.0001, 0.9999) && inside((x * uy - y * ux) / det, 0.0001, 0.9999)
+}
+
+function localChannels(values: number[], from: number, to: number) {
+  const ordered = [...new Set(values)].sort((a, b) => a - b)
+  if (!ordered.length) return ordered
+  const distance = (v: number) => Math.min(Math.abs(v - from), Math.abs(v - to))
+  return [
+    ...new Set([
+      ordered[0],
+      ordered.at(-1)!,
+      ...ordered.toSorted((a, b) => distance(a) - distance(b)).slice(0, 10),
+    ]),
+  ]
 }
 
 function simplify(points: Point[]) {
@@ -88,6 +114,7 @@ export function routeOrthogonal(
   columns: number[],
   rows: number[],
   selected?: ReadonlySet<string>,
+  avoidCrossings = false,
 ) {
   const state = doc.diagramType === 'state'
   const nested =
@@ -170,6 +197,17 @@ export function routeOrthogonal(
         (n.kind === 'compositePart' && isCompositeConnector(edge.kind)),
     )
     const obstacles = routeBoxes.filter((n) => n !== from && n !== to)
+    const edgeChannels = (axis: 'x' | 'y', values: number[]) =>
+      avoidCrossings
+        ? [
+            ...values,
+            ...previous.flatMap(([a, b]) =>
+              Math.abs(a[axis] - b[axis]) < 0.01 ? [a[axis] - 14, a[axis] + 14] : [],
+            ),
+          ]
+        : values
+    const horizontalChannels = edgeChannels('x', columns)
+    const verticalChannels = edgeChannels('y', rows)
     let best: { from: Port; to: Port; path: Point[]; score: number } | undefined
     for (const left of a)
       for (const right of b) {
@@ -203,6 +241,17 @@ export function routeOrthogonal(
             q,
           ]),
         ]
+        if (avoidCrossings) {
+          const xs = localChannels(horizontalChannels, p.x, q.x)
+          const ys = localChannels(verticalChannels, p.y, q.y)
+          for (const x of xs)
+            for (const y of ys) {
+              trials.push(
+                [p, { x, y: p.y }, { x, y }, { x: q.x, y }, q],
+                [p, { x: p.x, y }, { x, y }, { x, y: q.y }, q],
+              )
+            }
+        }
         for (const trial of trials) {
           if (
             frame &&
@@ -225,7 +274,14 @@ export function routeOrthogonal(
               (sum, line) =>
                 sum +
                 distance(...line) +
-                previous.reduce((n, prior) => n + interference(line, prior, nested), 0),
+                previous.reduce(
+                  (n, prior) =>
+                    n +
+                    (avoidCrossings && crossesSegment(line, prior)
+                      ? 5000
+                      : interference(line, prior, nested) * (avoidCrossings ? 10 : 1)),
+                  0,
+                ),
               0,
             ) +
             30 * (path.length - 2) +
@@ -249,7 +305,7 @@ export function routeOrthogonal(
     previous.push(...lines)
   }
   let crowdedLabels = 0
-  const labels: { x: number; y: number; width: number; height: number }[] = []
+  const labels: Box[] = []
   for (const edge of doc.edges) {
     const lines = routes.get(edge.id)
     const caption = edgeCaption(edge).trim()
@@ -280,28 +336,133 @@ export function routeCompositeConnectors(doc: Diagram, selected?: ReadonlySet<st
   )
 }
 
+function captionSize(edge: DiagramEdge, caption: string) {
+  const size = edge.appearance?.fontSize ?? 12
+  const text = wrapLabel(caption, edge.labelWrapWidth ?? 260, size)
+  return {
+    width:
+      Math.max(
+        ...text.map((line) =>
+          Array.from(line).reduce((n, c) => n + (/^[\x00-\xff]$/.test(c) ? size * 0.58 : size), 0),
+        ),
+      ) + 10,
+    height: text.length * size * 1.35 + 6,
+  }
+}
+
+const segmentLength = ([a, b]: Segment) => Math.hypot(b.x - a.x, b.y - a.y)
+const overlaps = (a: Box, b: Box) =>
+  a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
+
+function captionBox(edge: DiagramEdge, caption: string, path: Segment[]) {
+  const { width, height } = captionSize(edge, caption)
+  let at = path.reduce((sum, segment) => sum + segmentLength(segment), 0) * edge.labelPosition.distance
+  for (const [a, b] of path) {
+    const length = segmentLength([a, b])
+    if (at <= length && length) {
+      const offset = edge.labelPosition.offset
+      return {
+        x: a.x + ((b.x - a.x) * at - (b.y - a.y) * offset) / length - width / 2,
+        y: a.y + ((b.y - a.y) * at + (b.x - a.x) * offset) / length - height / 2,
+        width,
+        height,
+      }
+    }
+    at -= length
+  }
+}
+
+function segmentTouchesCaption([a, b]: Segment, box: Box) {
+  if (!boundsIntersect([a, b], box, 2)) return false
+  if (a.x === b.x || a.y === b.y) return true
+  const interval = (from: number, to: number, min: number, max: number) => {
+    const p = (min - 2 - from) / (to - from)
+    const q = (max + 2 - from) / (to - from)
+    return [Math.min(p, q), Math.max(p, q)]
+  }
+  const [left, right] = interval(a.x, b.x, box.x, box.x + box.width)
+  const [top, bottom] = interval(a.y, b.y, box.y, box.y + box.height)
+  return Math.max(0, left, top) <= Math.min(1, right, bottom)
+}
+
+function stateCaptionPaths(doc: Diagram) {
+  return doc.edges
+    .filter((edge) => edge.kind === 'transition')
+    .map((edge) => ({
+      edge,
+      caption: edgeCaption(edge).trim(),
+      path: segments(
+        specialRoute(doc, edge) ??
+          pathPoints(doc, edge.source, edge.target, edge.sourceAnchor, edge.targetAnchor, edge.vertices),
+      ),
+    }))
+}
+
+export function stateCaptionConflicts(doc: Diagram) {
+  if (doc.diagramType !== 'state') return []
+  const entries = stateCaptionPaths(doc)
+    .filter(({ caption }) => caption)
+    .map(({ edge, caption, path }) => ({ id: edge.id, caption, box: captionBox(edge, caption, path) }))
+  return entries
+    .filter(
+      ({ id, box }) =>
+        box &&
+        (doc.nodes.some((node) => node.kind !== 'freehand' && overlaps(node, box)) ||
+          entries.some((other) => other.id !== id && other.box && overlaps(other.box, box))),
+    )
+    .map(({ id, caption }) => ({ id, caption }))
+}
+
+export function positionStateTransitionCaptions(doc: Diagram, selected: ReadonlySet<string>) {
+  const entries = stateCaptionPaths(doc)
+  const nodes = doc.nodes.filter((node) => node.kind !== 'freehand')
+  const routes = entries.flatMap(({ path }) => path)
+  const labels = entries.flatMap(({ edge, caption, path }) => {
+    const box = caption && !selected.has(edge.id) && captionBox(edge, caption, path)
+    return box ? [box] : []
+  })
+  let crowded = false
+  for (const { edge, caption, path } of entries) {
+    if (!caption || !selected.has(edge.id)) continue
+    const box = captionBox(edge, caption, path)
+    if (
+      box &&
+      ![...nodes, ...labels].some((other) => overlaps(other, box)) &&
+      !routes.some((segment) => segmentTouchesCaption(segment, box))
+    ) {
+      labels.push(box)
+      continue
+    }
+    if (!placeCaption(edge, caption, path, nodes, routes, labels)) {
+      const width = edge.labelWrapWidth
+      edge.labelWrapWidth = Math.min(width ?? 260, 140)
+      if (!placeCaption(edge, caption, path, nodes, routes, labels)) {
+        if (width === undefined) delete edge.labelWrapWidth
+        else edge.labelWrapWidth = width
+        crowded = true
+      }
+    }
+  }
+  return crowded
+}
+
 function placeCaption(
   edge: DiagramEdge,
   caption: string,
   lines: Segment[],
   nodes: DiagramNode[],
   routes: Segment[],
-  labels: { x: number; y: number; width: number; height: number }[],
+  labels: Box[],
 ) {
-  const total = lines.reduce((n, s) => n + distance(...s), 0)
-  const text = wrapLabel(caption, 260, 12)
-  const width =
-    Math.max(
-      ...text.map((line) => Array.from(line).reduce((n, c) => n + (/^[\x00-\xff]$/.test(c) ? 7 : 12), 0)),
-    ) + 10
-  const height = text.length * 16 + 6
+  const total = lines.reduce((n, s) => n + segmentLength(s), 0)
+  const { width, height } = captionSize(edge, caption)
   let scanned = 0
   let best: { distance: number; offset: number; box: (typeof labels)[number]; score: number } | undefined
   const transition = edge.kind === 'transition'
   for (const [a, b] of lines) {
-    const len = distance(a, b)
+    const len = segmentLength([a, b])
     const horizontal = a.y === b.y
-    const spacing = (horizontal ? height : width) / 2 + 8
+    const spacing = (Math.abs(b.x - a.x) * height + Math.abs(b.y - a.y) * width) / (2 * len) + 8
     const extraOffsets = transition ? [0, 14, 28, 46, 68, 92] : [0]
     if (len >= (horizontal ? (transition ? 36 : width + 12) : transition ? 14 : height + 12)) {
       for (const fraction of transition ? [0.5, 0.35, 0.65, 0.2, 0.8] : [0.5, 0.35, 0.65])
@@ -309,13 +470,8 @@ function placeCaption(
           const x = a.x + (b.x - a.x) * fraction - ((b.y - a.y) / len) * offset - width / 2
           const y = a.y + (b.y - a.y) * fraction + ((b.x - a.x) / len) * offset - height / 2
           const box = { x, y, width, height }
-          if (
-            [...nodes, ...labels].some(
-              (n) => x < n.x + n.width && x + width > n.x && y < n.y + n.height && y + height > n.y,
-            )
-          )
-            continue
-          if (routes.some((s) => boundsIntersect(s, box, 2))) continue
+          if ([...nodes, ...labels].some((other) => overlaps(other, box))) continue
+          if (routes.some((s) => segmentTouchesCaption(s, box))) continue
           const at = (scanned + len * fraction) / total
           const score =
             Math.abs(at - 0.5) * 60 +

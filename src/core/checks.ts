@@ -2,7 +2,14 @@ import { isContainer } from './swimlanes'
 import { inspectUml } from './uml-checks'
 import { pathPoints } from './geometry'
 import { freeLinePoints } from './free-lines'
-import { worldPosition, inspectDiagram, type Diagram, type DiagramEdge, type Issue } from './model'
+import {
+  worldPosition,
+  inspectDiagram,
+  type Diagram,
+  type DiagramEdge,
+  type Issue,
+  type Point,
+} from './model'
 import { hasAncestor, isNestedContainer } from './containment'
 import { edgeDiagramType } from './uml'
 
@@ -22,11 +29,12 @@ function hitsEllipse(
   return (x + t * dx) ** 2 + (y + t * dy) ** 2 <= 1
 }
 
-export function crossesNode(doc: Diagram, edge: DiagramEdge): boolean {
+export function crossesNode(doc: Diagram, edge: DiagramEdge, actualRoute?: Point[]): boolean {
   const points =
-    edge.kind === 'freeLine'
+    actualRoute ??
+    (edge.kind === 'freeLine'
       ? freeLinePoints(doc, edge)
-      : pathPoints(doc, edge.source, edge.target, edge.sourceAnchor, edge.targetAnchor, edge.vertices)
+      : pathPoints(doc, edge.source, edge.target, edge.sourceAnchor, edge.targetAnchor, edge.vertices))
   const type = edgeDiagramType(doc, edge)
   const nestedEdge =
     type === 'component' ||

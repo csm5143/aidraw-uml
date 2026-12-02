@@ -107,6 +107,7 @@ export function AiCollectionReview({
                 candidate={task.candidate}
                 highlightIds={focus?.id === task.candidate.document.id ? focus.cells : undefined}
                 onError={onError}
+                checkRoutes
               />
             )}
             {task.deliveryUndo && task.candidate && (

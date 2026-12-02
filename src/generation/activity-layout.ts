@@ -3,7 +3,7 @@ import { worldPosition, type Anchor, type Diagram, type DiagramEdge, type Point 
 import { SWIMLANE } from '../core/swimlanes'
 import { wrapLabel } from '../core/text'
 import { edgeCaption } from '../core/uml'
-import { measureAiRoutes } from './ai-route-checks'
+import { measureAiRoutes, routePoints } from './ai-route-checks'
 
 type Side = 'left' | 'right' | 'top' | 'bottom'
 type Box = { x: number; y: number; width: number; height: number }
@@ -79,17 +79,17 @@ function parallelLength(a: Point, b: Point, c: Point, d: Point, gap: number) {
     : 0
 }
 
-export function routeActivity(doc: Diagram, branchSides: Map<string, Side>) {
-  let best = chooseRoutes(doc, branchSides, false)
+export function routeActivity(doc: Diagram, branchSides: Map<string, Side>, selected?: ReadonlySet<string>) {
+  let best = chooseRoutes(doc, branchSides, false, false, selected)
   if (best.crowdedLength > 0) {
-    const spaced = chooseRoutes(doc, branchSides, true)
+    const spaced = chooseRoutes(doc, branchSides, true, false, selected)
     if (
       spaced.crowdedLength < best.crowdedLength &&
       spaced.quality.every((value, i) => value <= best.quality[i])
     )
       best = spaced
     if (best.crowdedLength > 0) {
-      const extra = chooseRoutes(doc, branchSides, true, true)
+      const extra = chooseRoutes(doc, branchSides, true, true, selected)
       if (extra.quality.slice(0, 4).every((value, i) => value <= best.quality[i])) {
         const before = measureAiRoutes({ ...doc, edges: best.edges })
         const after = measureAiRoutes({ ...doc, edges: extra.edges })
@@ -113,12 +113,13 @@ function chooseRoutes(
   doc: Diagram,
   branchSides: Map<string, Side>,
   spaceParallel: boolean,
-  extraChannels = false,
+  extraChannels: boolean,
+  selected?: ReadonlySet<string>,
 ) {
   const rank = ({ quality, crowdedLength }: ReturnType<typeof routeInOrder>) =>
     spaceParallel ? [...quality.slice(0, -1), crowdedLength, quality.at(-1)!] : quality
-  const inputOrder = doc.edges.map((_, i) => i)
-  let best = routeInOrder(doc, branchSides, inputOrder, false, spaceParallel, extraChannels)
+  const inputOrder = doc.edges.flatMap((edge, i) => (!selected || selected.has(edge.id) ? [i] : []))
+  let best = routeInOrder(doc, branchSides, inputOrder, false, spaceParallel, extraChannels, selected)
   if (rank(best).some(Boolean)) {
     // Neighboring steps and short retry loops can reserve their channels before long branches.
     const rows = new Map(doc.nodes.map((node) => [node.id, worldPosition(node, doc.nodes).y]))
@@ -128,7 +129,7 @@ function chooseRoutes(
     const byDistance = [...inputOrder].sort((a, b) => Math.abs(spans[a]) - Math.abs(spans[b]))
     const forwardFirst = [...byDistance].sort((a, b) => Number(spans[a] < 0) - Number(spans[b] < 0))
     for (const order of [nearReturns, forwardFirst, byDistance]) {
-      const alternate = routeInOrder(doc, branchSides, order, true, spaceParallel, extraChannels)
+      const alternate = routeInOrder(doc, branchSides, order, true, spaceParallel, extraChannels, selected)
       const current = rank(best)
       const next = rank(alternate)
       const difference = next.findIndex((value, i) => value !== current[i])
@@ -146,6 +147,7 @@ function routeInOrder(
   allowExtraPorts: boolean,
   spaceParallel: boolean,
   extraChannels: boolean,
+  selected?: ReadonlySet<string>,
 ) {
   const figures = doc.nodes.filter((n) => n.kind !== 'swimlaneGroup')
   const nodes = new Map(figures.map((n) => [n.id, n]))
@@ -154,7 +156,9 @@ function routeInOrder(
   const group = doc.nodes.find((n) => n.kind === 'swimlaneGroup')
   const minX = Math.min(...figures.map((n) => boxes.get(n.id)!.x))
   const maxX = Math.max(...figures.map((n) => boxes.get(n.id)!.x + n.width))
-  const previous: ReturnType<typeof segments> = []
+  const previous = selected
+    ? doc.edges.filter((edge) => !selected.has(edge.id)).flatMap((edge) => segments(routePoints(doc, edge)))
+    : []
   const paths = new Map<string, Point[]>()
   const edges = doc.edges.map((edge) => ({ ...edge }))
   const arrivals = new Map<string, number>()

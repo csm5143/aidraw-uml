@@ -2,17 +2,121 @@ import { describe, expect, it, vi } from 'vitest'
 import { EditorEngine } from '../core/editor'
 import { bankSample } from '../core/samples'
 import { emptyDiagram, makeEdge, makeNode } from '../core/model'
+import { contentSize } from '../core/notation'
 import { compileAiDraft } from './ai-draft'
-import { applyLocalEdit, assertLocalSelection, buildLocalEdit, describeLocalCanvas } from './ai-local-edit'
+import {
+  applyLocalEdit,
+  assertLocalSelection,
+  buildLocalEdit,
+  describeLocalCanvas,
+  resolveComponentInterfaceReconnect,
+} from './ai-local-edit'
 import { activitySamples } from './activity-samples'
 import { classSample } from './class-sample'
 import { sequenceSample } from './sequence-sample'
 import { stateSample } from './state-sample'
 import { generateWithAi } from '../../server/diagram-ai'
-import { measureAiRoutes } from './ai-route-checks'
+import { inspectAiRoutes, measureAiRoutes, routeEntersEndpoint, routePoints } from './ai-route-checks'
 import { crossesNode } from '../core/checks'
+import { END } from './activity-spec'
+import { relationVisual } from '../core/uml'
 
 describe('AI local edits', () => {
+  it('removes old cross-lane bends when the end of an equipment return flow changes lanes', () => {
+    const drawing = compileAiDraft('activity', {
+      specVersion: 1,
+      title: '实验室设备借还',
+      mode: 'lanes',
+      roles: [
+        { id: 'student', name: '学生' },
+        { id: 'admin', name: '管理员' },
+        { id: 'assets', name: '资产系统' },
+      ],
+      steps: [
+        { id: 'return', kind: 'action', label: '归还设备', roleId: 'student', next: 'check' },
+        {
+          id: 'check',
+          kind: 'decision',
+          label: '设备是否完好？',
+          roleId: 'admin',
+          branches: [
+            { guard: '完好', target: 'stock' },
+            { guard: '损坏', target: 'repair' },
+          ],
+        },
+        { id: 'stock', kind: 'action', label: '更新库存', roleId: 'assets', next: 'close' },
+        { id: 'repair', kind: 'action', label: '创建维修单', roleId: 'assets', next: 'close' },
+        { id: 'close', kind: 'action', label: '关闭借用单', roleId: 'admin', next: END },
+      ],
+    }).document
+    const engine = new EditorEngine(drawing)
+    const base = engine.getSnapshot().document
+    const group = base.nodes.find((node) => node.lanes)!
+    const [student, admin, assets] = group.lanes!
+    const moved = base.nodes.filter(
+      (node) => node.label === '关闭借用单' || node.kind === 'merge' || node.kind === 'activityFinal',
+    )
+    const repair = base.nodes.find((node) => node.label === '创建维修单')!
+    const pathBefore = base.edges.find((edge) => edge.source === repair.id)!
+    const laneLeft = group.x + student.width + admin.width
+    expect(routePoints(base, pathBefore).some(({ x }) => x < laneLeft)).toBe(true)
+    const preview = buildLocalEdit(
+      base,
+      moved.map(({ id }) => ({ type: 'moveToLane', id, group: group.id, lane: assets.id })),
+    )
+    const updatedPath = preview.document.edges.find((edge) => edge.id === pathBefore.id)!
+    expect(routePoints(preview.document, updatedPath).every(({ x }) => x > laneLeft)).toBe(true)
+    for (const [index, edge] of base.edges.entries()) {
+      const next = preview.document.edges[index]
+      expect(next).toMatchObject({ id: edge.id, source: edge.source, target: edge.target })
+      expect(next.guard).toBe(edge.guard)
+      if (!moved.some(({ id }) => id === edge.source || id === edge.target)) expect(next).toEqual(edge)
+    }
+    expect(preview.changes.some(({ id, label }) => id === pathBefore.id && label.includes('路径'))).toBe(true)
+    expect(applyLocalEdit(engine, base, preview)).toBe(true)
+    engine.undo()
+    expect(engine.getSnapshot().document.edges).toEqual(base.edges)
+    expect(engine.getSnapshot().document.nodes).toEqual(base.nodes)
+  })
+
+  it('clears a stale detour on a reconnected activity edge even when it does not cross another line', () => {
+    const drawing = emptyDiagram('activity')
+    const start = makeNode('initial', { x: 120, y: 40 })
+    const oldEnd = makeNode('activityFinal', { x: 400, y: 230 })
+    const target = makeNode('activityFinal', { x: 120, y: 230 })
+    target.x += (start.width - target.width) / 2
+    drawing.nodes = [start, oldEnd, target]
+    const edge = {
+      ...makeEdge(start.id, oldEnd.id, 'controlFlow'),
+      routing: 'manual' as const,
+      vertices: [{ x: 1100, y: 120 }],
+    }
+    drawing.edges = [edge]
+    const candidate = buildLocalEdit(drawing, [{ type: 'reconnect', id: edge.id, target: target.id }])
+    const updated = candidate.document.edges.find(({ id }) => id === edge.id)!
+    expect(updated.vertices).toEqual([])
+    expect(updated).toMatchObject({ source: edge.source, target: target.id })
+  })
+
+  it('reports the control flows involved in a crossing so the preview can locate both', () => {
+    const drawing = emptyDiagram('activity')
+    const a = { ...makeNode('action', { x: 20, y: 20 }), label: '受理申请' }
+    const b = { ...makeNode('action', { x: 420, y: 290 }), label: '登记完成' }
+    const c = { ...makeNode('action', { x: 420, y: 20 }), label: '发回补件' }
+    const d = { ...makeNode('action', { x: 20, y: 290 }), label: '收到材料' }
+    drawing.nodes = [a, b, c, d]
+    const first = makeEdge(a.id, b.id, 'controlFlow')
+    const second = makeEdge(c.id, d.id, 'controlFlow')
+    drawing.edges = [first, second]
+    expect(inspectAiRoutes(drawing)).toEqual([
+      {
+        kind: '连线交叉',
+        ids: [second.id, first.id],
+        lines: ['发回补件 → 收到材料', '受理申请 → 登记完成'],
+      },
+    ])
+  })
+
   it('reconnects a use-case edge in place and applies/undoes only one transaction', () => {
     const engine = new EditorEngine(bankSample())
     const base = engine.getSnapshot().document
@@ -99,6 +203,270 @@ describe('AI local edits', () => {
         { type: 'editRelation', id: relation.id, fields: { targetMultiplicity: '0..*' } },
       ]),
     ).toThrow('整体端多重性')
+  })
+
+  it('routes around a growing classifier and retains business ends and unrelated manual paths', () => {
+    const base = emptyDiagram('class')
+    const node = (id: string, label: string, x: number, y: number) => ({
+      ...makeNode('class', { x, y }),
+      id,
+      label,
+    })
+    const from = node('request', '借用申请', 40, 240)
+    const to = node('equipment', '设备', 720, 240)
+    const record = node('record', '借还记录', 360, 0)
+    record.height = contentSize(record).height
+    record.y = from.y + from.height / 2 - record.height - 8
+    const otherA = node('department', '学院', 40, 620)
+    const otherB = node('location', '实验室', 720, 620)
+    const crossing = {
+      ...makeEdge(from.id, to.id),
+      id: 'request-link',
+      sourceMultiplicity: '0..*',
+      targetMultiplicity: '1',
+    }
+    const kept = {
+      ...makeEdge(otherA.id, otherB.id, 'composition'),
+      id: 'manual',
+      wholeEnd: 'source' as const,
+      sourceMultiplicity: '1',
+      targetMultiplicity: '0..*',
+      routing: 'manual' as const,
+      vertices: [
+        { x: 480, y: 580 },
+        { x: 620, y: 580 },
+      ],
+    }
+    base.nodes = [from, to, record, otherA, otherB]
+    base.edges = [crossing, kept]
+    expect(crossesNode(base, crossing)).toBe(false)
+    const engine = new EditorEngine(base)
+    const source = engine.getSnapshot().document
+    const proposal = buildLocalEdit(source, [
+      {
+        type: 'addMember',
+        id: record.id,
+        section: 'attributes',
+        member: 'returned',
+        fields: { name: '归还时间', type: 'DateTime' },
+      },
+    ])
+    const [routed, untouched] = proposal.document.edges
+    expect(proposal.document.nodes.find((n) => n.id === record.id)!.height).toBeGreaterThan(record.height)
+    expect(crossesNode(proposal.document, crossing)).toBe(true)
+    expect(crossesNode(proposal.document, routed)).toBe(false)
+    expect(routed).toMatchObject({
+      id: crossing.id,
+      source: from.id,
+      target: to.id,
+      sourceMultiplicity: '0..*',
+      targetMultiplicity: '1',
+    })
+    expect(untouched).toEqual(source.edges[1])
+    expect(proposal.changes.map(({ id }) => id)).toEqual([record.id, crossing.id])
+    expect(applyLocalEdit(engine, source, proposal)).toBe(true)
+    engine.undo()
+    expect(engine.getSnapshot().document.edges).toEqual(source.edges)
+  })
+
+  it('validates class hierarchy cycles, composition ownership and crowded member growth before apply', () => {
+    const base = emptyDiagram('class')
+    const a = makeNode('class', { x: 80, y: 40 })
+    a.height = contentSize(a).height
+    const b = makeNode('class', { x: 80, y: a.y + a.height + 3 })
+    base.nodes = [a, b]
+    base.edges = [makeEdge(a.id, b.id, 'generalization')]
+    expect(() =>
+      buildLocalEdit(base, [
+        { type: 'addRelation', id: 'reverse', source: b.id, target: a.id, kind: 'generalization' },
+      ]),
+    ).toThrow(/继承.*循环/u)
+    expect(() =>
+      buildLocalEdit(base, [
+        { type: 'addRelation', id: 'has', source: a.id, target: b.id, kind: 'composition' },
+      ]),
+    ).toThrow('指定整体端')
+    expect(() =>
+      buildLocalEdit(base, [
+        {
+          type: 'addMember',
+          section: 'attributes',
+          id: a.id,
+          member: 'returned',
+          fields: { name: '归还时间' },
+        },
+      ]),
+    ).toThrow('留出空间')
+  })
+
+  it('keeps the UML diamond at the specified class endpoint and spells out counts in the preview', () => {
+    const base = emptyDiagram('class')
+    const record = { ...makeNode('class', { x: 60, y: 50 }), label: '借还记录' }
+    const item = { ...makeNode('class', { x: 530, y: 50 }), label: '验收项' }
+    base.nodes = [record, item]
+    const preview = buildLocalEdit(base, [
+      {
+        type: 'addRelation',
+        id: 'checks',
+        source: item.id,
+        target: record.id,
+        kind: 'composition',
+        fields: { wholeEnd: 'target', sourceMultiplicity: '1..*', targetMultiplicity: '1' },
+      },
+    ])
+    expect(relationVisual(preview.document.edges[0])).toMatchObject({
+      diamond: true,
+      filled: true,
+      whole: 'target',
+    })
+    expect(preview.changes[0].label).toContain('起点「验收项」多重性 1..*')
+    expect(preview.changes[0].label).toContain('终点「借还记录」多重性 1')
+    expect(preview.changes[0].label).toContain('整体端「借还记录」')
+  })
+
+  it('replaces an old elbow that now leads back into its own enlarged class box', () => {
+    const base = emptyDiagram('class')
+    const record = makeNode('class', { x: 75, y: 30 })
+    const equipment = makeNode('class', { x: 500, y: 470 })
+    record.height = contentSize(record).height
+    const y = record.y + record.height + 6
+    const link = {
+      ...makeEdge(record.id, equipment.id),
+      routing: 'manual' as const,
+      sourceAnchor: { mode: 'fixed' as const, x: 0.5, y: 1 },
+      vertices: [
+        { x: record.x + record.width / 2, y },
+        { x: equipment.x + equipment.width / 2, y },
+      ],
+    }
+    base.nodes = [record, equipment]
+    base.edges = [link]
+    const updated = buildLocalEdit(base, [
+      {
+        type: 'addMember',
+        id: record.id,
+        section: 'attributes',
+        member: 'returned',
+        fields: { name: '归还时间' },
+      },
+    ]).document
+    expect(routeEntersEndpoint(updated, link)).toBe(true)
+    expect(routeEntersEndpoint(updated, updated.edges[0])).toBe(false)
+    expect(updated.edges[0]).toMatchObject({ id: link.id, source: record.id, target: equipment.id })
+  })
+
+  it('resolves same-name component interfaces by their providers and keeps provider links intact', async () => {
+    const base = emptyDiagram('component')
+    const node = (kind: 'component' | 'interface', id: string, label: string, x: number, y: number) => ({
+      ...makeNode(kind, { x, y }),
+      id,
+      label,
+    })
+    const consumer = node('component', 'loan', '借还组件', 40, 280)
+    const old = node('component', 'legacy', '旧库存服务', 560, 40)
+    const current = node('component', 'assets', '资产服务', 560, 490)
+    const oldApi = node('interface', 'old-api', '库存接口', 560, 250)
+    const newApi = node('interface', 'inventory', '库存接口', 560, 730)
+    base.nodes = [consumer, old, current, oldApi, newApi]
+    const usage = {
+      ...makeEdge(consumer.id, oldApi.id, 'usage'),
+      id: 'uses',
+      routing: 'manual' as const,
+      vertices: [{ x: 1600, y: 320 }],
+    }
+    base.edges = [
+      usage,
+      makeEdge(old.id, oldApi.id, 'realization'),
+      makeEdge(current.id, newApi.id, 'realization'),
+    ]
+    const prompt = '把「借还组件」依赖的「库存接口」改接到「资产服务」提供的「库存接口」。'
+    const expected = {
+      action: 'edit',
+      operations: [{ type: 'reconnect', id: usage.id, target: newApi.id, provider: current.id }],
+    }
+    expect(resolveComponentInterfaceReconnect(prompt, { document: base, selected: [] })).toEqual(expected)
+    expect(
+      resolveComponentInterfaceReconnect('把这条线的终点改接到「资产服务」提供的「库存接口」。', {
+        document: base,
+        selected: [usage.id],
+      }),
+    ).toEqual(expected)
+    const call = vi.fn<typeof fetch>()
+    await expect(
+      generateWithAi(
+        {
+          mode: 'chat',
+          prompt,
+          history: [],
+          attachments: [],
+          current: { kind: 'component', title: base.title, canvas: { document: base, selected: [] } },
+        },
+        { baseUrl: 'https://model.example', apiKey: 'fake', model: 'test' },
+        new AbortController().signal,
+        call,
+      ),
+    ).resolves.toEqual(expected)
+    expect(call).not.toHaveBeenCalled()
+    const candidate = buildLocalEdit(base, expected.operations)
+    const [route] = candidate.document.edges
+    expect(route).toMatchObject({ id: usage.id, source: consumer.id, target: newApi.id, kind: 'usage' })
+    expect(routePoints(candidate.document, route).every(({ x }) => x < 1100)).toBe(true)
+    expect(candidate.document.edges.slice(1)).toEqual(base.edges.slice(1))
+    expect(candidate.changes[0].label).toContain('库存接口（旧库存服务提供）')
+    expect(candidate.changes[0].label).toContain('库存接口（资产服务提供）')
+    expect(() =>
+      buildLocalEdit(base, [{ type: 'reconnect', id: usage.id, target: oldApi.id, provider: current.id }]),
+    ).toThrow('提供该目标接口')
+    expect(() => buildLocalEdit(base, [{ type: 'reconnect', id: usage.id, target: current.id }])).toThrow(
+      '从组件指向独立接口',
+    )
+    base.edges.pop()
+    expect(resolveComponentInterfaceReconnect(prompt, { document: base, selected: [] })).toMatchObject({
+      action: 'question',
+    })
+  })
+
+  it('uses separate channels for the new inventory and audit links in the coursework layout', () => {
+    const base = emptyDiagram('component')
+    const node = (id: string, kind: 'component' | 'interface', x: number, y: number) => ({
+      ...makeNode(kind, { x, y }),
+      id,
+      width: 172,
+      height: kind === 'component' ? 76 : 126,
+    })
+    const loan = node('loan', 'component', 100, 100)
+    const old = node('old', 'component', 464, 100)
+    const assets = node('assets', 'component', 828, 100)
+    const previousApi = node('inventory-v1', 'interface', 100, 390)
+    const currentApi = node('inventory-v2', 'interface', 464, 390)
+    base.nodes = [loan, old, assets, previousApi, currentApi]
+    const provider = (source: string, target: string, x: number, y: number, yAnchor: number) => ({
+      ...makeEdge(source, target, 'realization'),
+      routing: 'manual' as const,
+      sourceAnchor: { mode: 'fixed' as const, x: 0, y: 0.5 },
+      targetAnchor: { mode: 'fixed' as const, x: 1, y: yAnchor },
+      vertices: [
+        { x, y: 138 },
+        { x, y },
+      ],
+    })
+    const oldProvider = provider(old.id, previousApi.id, 434, 413.94, 0.19)
+    const newProvider = provider(assets.id, currentApi.id, 798, 453, 0.5)
+    const uses = makeEdge(loan.id, previousApi.id, 'usage')
+    base.edges = [oldProvider, newProvider, uses]
+    const first = buildLocalEdit(base, [
+      { type: 'reconnect', id: uses.id, target: currentApi.id, provider: assets.id },
+    ]).document
+    expect(measureAiRoutes(first)).toMatchObject({ crossings: 0, overlap: 0 })
+    expect(first.edges.slice(0, 2)).toEqual(base.edges.slice(0, 2))
+    const second = buildLocalEdit(first, [
+      { type: 'addNode', id: 'audit', kind: 'interface', name: '审计接口', near: assets.id },
+      { type: 'addRelation', id: 'provides-audit', kind: 'realization', source: assets.id, target: 'audit' },
+      { type: 'addRelation', id: 'uses-audit', kind: 'usage', source: loan.id, target: 'audit' },
+    ]).document
+    expect(measureAiRoutes(second)).toMatchObject({ crossings: 0, overlap: 0 })
+    expect(inspectAiRoutes(second)).toEqual([])
+    expect(second.edges.slice(0, 3)).toEqual(first.edges)
   })
 
   it('validates a state transition and accumulates changes against the original preview', () => {

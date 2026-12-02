@@ -59,8 +59,10 @@ import {
   applyLocalEdit,
   assertLocalEditBase,
   buildLocalEdit,
+  localEditBaseError,
   localCanvasSchema,
   semanticCanvas,
+  type LocalCandidate,
 } from '../generation/ai-local-edit'
 import { CreatedDocumentError } from '../workspace/session'
 import {
@@ -92,6 +94,18 @@ const noSnapshot = () => undefined
 const hasFiles = (transfer: DataTransfer) => transfer.types.includes('Files') || transfer.files.length > 0
 const collectionMessage = (error: unknown) =>
   error instanceof Error ? error.message : '图纸请求失败，请重试。'
+
+function localChangeSummary(message: string, candidate: LocalCandidate) {
+  if (
+    !['activity', 'class', 'component', 'sequence', 'state'].includes(candidate.document.diagramType) ||
+    !candidate.changes.length
+  )
+    return message
+  const nodes = candidate.changes.filter(({ kind }) => kind === '图形').length
+  const edges = candidate.changes.length - nodes
+  const counts = [nodes && `${nodes} 个图形`, edges && `${edges} 条连线`].filter(Boolean)
+  return message + ` 涉及 ${counts.join('、')}。`
+}
 
 function chatRequestBody(request: AiChatRequest) {
   const { current, crossDiagram } = request
@@ -269,10 +283,18 @@ export function AiDiagramDialog({
   const field = useRef<HTMLTextAreaElement>(null)
   const pending = useRef<AbortController | null>(null)
   const savePending = useRef(false)
-  const selection = useSyncExternalStore(
+  const activeSnapshot = useSyncExternalStore(
     engine?.subscribe ?? noSubscription,
     engine?.getSnapshot ?? noSnapshot,
-  )?.selection
+  )
+  const selection = activeSnapshot?.selection
+  const activeDocument = activeSnapshot?.document
+  const reviewBase = review?.mode === 'edit' ? review.base : undefined
+  const stalePreview = useMemo(() =>
+    activeDocument && reviewBase?.id === activeDocument.id
+      ? localEditBaseError(activeDocument, reviewBase)
+      : undefined,
+  [activeDocument, reviewBase])
   const chatDiagrams = diagramIds.flatMap((id) => documents.find((doc) => doc.id === id) ?? [])
   const deliveryProblems = useMemo(
     () =>
@@ -1201,14 +1223,20 @@ export function AiDiagramDialog({
             candidate: { document: patch.document, warnings: patch.warnings },
             coverageWarnings: answer.coverageWarnings,
           }
-          message = patch.changes.length ? '已更新绘图预览。' : '这次没有改动画布。'
+          message = localChangeSummary(
+            patch.changes.length ? '已更新绘图预览。' : '这次没有改动画布。',
+            patch,
+          )
         } else {
           const base = pendingEdit?.base ?? snapshot!.document
           const candidate = buildLocalEdit(canvas.document, answer.operations, base)
           nextReview = candidate.changes.length
             ? { turnId: responseId, mode: 'edit', candidate, base }
             : undefined
-          message = candidate.changes.length ? '已准备修改预览。' : '预览与当前图一致。'
+          message = localChangeSummary(
+            candidate.changes.length ? '已准备修改预览。' : '预览与当前图一致。',
+            candidate,
+          )
         }
         setPreviewOpen(false)
         setPreviewError('')
@@ -1298,7 +1326,7 @@ export function AiDiagramDialog({
   }
 
   const save = async () => {
-    if (pending.current || savePending.current || !writable || previewError || !review) return
+    if (pending.current || savePending.current || !writable || previewError || stalePreview || !review) return
     savePending.current = true
     setSaving(true)
     setError('')
@@ -1519,6 +1547,7 @@ export function AiDiagramDialog({
           修改 {review.base.title}
         </span>
       )}
+      {stalePreview && <p className="generation-error" role="status">{stalePreview}</p>}
       <button
         type="button"
         className="button ai-preview-toggle"
@@ -1550,6 +1579,7 @@ export function AiDiagramDialog({
                 <GenerationPreview
                   candidate={review.candidate}
                   onError={setPreviewError}
+                  checkRoutes
                   highlightIds={
                     review.mode === 'edit'
                       ? review.candidate.changes.filter((c) => c.action !== '删除').map((c) => c.id)
@@ -1593,7 +1623,7 @@ export function AiDiagramDialog({
               <button
                 className="button primary"
                 type="button"
-                disabled={requesting || saving || !!previewError || !writable}
+                disabled={requesting || saving || !!previewError || !!stalePreview || !writable}
                 onClick={() => void save()}
               >
                 {saving
