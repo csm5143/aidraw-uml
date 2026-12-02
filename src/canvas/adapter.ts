@@ -13,6 +13,7 @@ import { edgeAnnotations, edgePathLengths } from '../core/annotations'
 import { communicationDirection } from '../core/communication'
 import { canConnectComposite, isCompositeConnector, syncCompositePorts } from '../core/composite'
 import { ActivationTools } from './activation-tools'
+import { sequenceFrameReveal } from './sequence-viewport'
 import { FreehandInput } from './freehand-input'
 import { centerline, inkNodePoints, makeInkNode, type InkStyle } from '../core/freehand'
 import { messageRange, clamp } from '../core/constraints'
@@ -68,6 +69,7 @@ import {
 
 const GRID_STEP = 10
 const MAJOR_GRID_INTERVAL = 5
+const MIN_CANVAS_ZOOM = 0.2
 
 Graph.registerNode(
   'aidraw-actor',
@@ -1657,7 +1659,7 @@ export class CanvasAdapter {
     this.positionPalettePreview()
   }
   zoom(delta: number) {
-    this.graph.zoom(delta, { minScale: this.readOnly ? 0.05 : 0.2, maxScale: 2.5 })
+    this.graph.zoom(delta, { minScale: this.readOnly ? 0.05 : MIN_CANVAS_ZOOM, maxScale: 2.5 })
   }
   focus(ids: string[], padding?: number) {
     const cells = ids.map((id) => this.graph.getCellById(id)).filter((c): c is Cell => !!c)
@@ -1670,14 +1672,24 @@ export class CanvasAdapter {
         height = Math.max(32, box.height)
       this.graph.zoomToRect(
         { x: x - width / 2, y: y - height / 2, width, height },
-        { padding, minScale: this.readOnly ? 0.05 : 0.2, maxScale: 1 },
+        { padding, minScale: this.readOnly ? 0.05 : MIN_CANVAS_ZOOM, maxScale: 1 },
       )
     }
     this.graph.centerPoint(x, y)
   }
   fit(padding = this.themed ? 24 : 60) {
-    this.graph.zoomToFit({ padding, maxScale: 1, minScale: this.readOnly ? 0.05 : 0.2 })
+    this.graph.zoomToFit({ padding, maxScale: 1, minScale: this.readOnly ? 0.05 : MIN_CANVAS_ZOOM })
     this.graph.centerContent()
+  }
+  revealSequenceFrames(before: Diagram, after: Diagram) {
+    const { clientWidth, clientHeight } = this.container
+    if (!clientWidth || !clientHeight || this.active || this.pointerPan) return
+    const zoom = this.graph.zoom()
+    const viewport = this.graph.graphToLocal(0, 0, clientWidth, clientHeight)
+    const view = sequenceFrameReveal(before, after, viewport, zoom, MIN_CANVAS_ZOOM)
+    if (!view) return
+    if (view.zoom !== zoom) this.graph.zoomTo(view.zoom)
+    this.graph.centerPoint(view.x, view.y)
   }
   private palettePosition(size: Pick<DiagramNode, 'width' | 'height'>, clientPoint?: Point): Point {
     const rect = this.container.getBoundingClientRect()

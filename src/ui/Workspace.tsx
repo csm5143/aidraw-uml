@@ -6,7 +6,7 @@ import type { StructuredDraftForm, StructuredDraftKind } from '../generation/str
 import { emptyActivity, type ActivityForm } from '../generation/activity-spec'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
-import { App } from './App'
+import { App, type CanvasFocus } from './App'
 import { DocumentTabs } from './DocumentTabs'
 import './workbench.css'
 import { LibraryDialog } from './LibraryDialog'
@@ -37,7 +37,10 @@ export function Workspace({
     } | null>(null)
   const [aiMount] = useState(() => document.createElement('div'))
   const [aiDock, setAiDock] = useState<HTMLDivElement | null>(null)
-  const [canvasFocus, setCanvasFocus] = useState<{ diagramId: string; cells: string[] }>()
+  const [canvasFocus, setCanvasFocus] = useState<CanvasFocus>()
+  const onCanvasRevealHandled = useCallback((request: CanvasFocus) => {
+    setCanvasFocus((current) => (current === request ? undefined : current))
+  }, [])
   const [aiActions, setAiActions] = useState<HTMLDivElement | null>(null)
   const aiHome = useRef<HTMLDivElement>(null)
   const [preferences, setPreferences] = useState(readPreferences)
@@ -130,6 +133,11 @@ export function Workspace({
     return () => window.removeEventListener('beforeunload', unload)
   }, [workspace])
   const active = state.active
+  useEffect(() => {
+    setCanvasFocus((current) =>
+      current && 'before' in current && current.diagramId !== active?.id ? undefined : current,
+    )
+  }, [active?.id])
   const modalOpen = !!dialog || !!activity || !!structured || !!settings
   const aiDocked = aiPlacement === 'docked' && !!active
   const aiVisible = aiPlacement !== 'closed'
@@ -206,6 +214,7 @@ export function Workspace({
         <div className="workspace-editor" inert={modalOpen || state.busy}>
           <App
             canvasFocus={canvasFocus}
+            onCanvasRevealHandled={onCanvasRevealHandled}
             key={active.id}
             engine={active.engine}
             autosave={active.autosave}
@@ -275,6 +284,10 @@ export function Workspace({
           locateDiagram={async (id, cells) => {
             if (workspace.getSnapshot().active?.id !== id) await workspace.open(id)
             setCanvasFocus({ diagramId: id, cells })
+          }}
+          onLocalEditApplied={(before, after) => {
+            if (after.diagramType === 'sequence' && workspace.getSnapshot().active?.id === after.id)
+              setCanvasFocus({ diagramId: after.id, before, revision: after.revision })
           }}
           openDiagram={async (id) => {
             const current = workspace.getSnapshot().active

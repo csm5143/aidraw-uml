@@ -197,6 +197,7 @@ export function AiDiagramDialog({
   readDiagram,
   openDiagram,
   locateDiagram,
+  onLocalEditApplied,
   writable,
   sendShortcut,
   onModelSettings,
@@ -216,6 +217,7 @@ export function AiDiagramDialog({
   readDiagram: (id: string) => Promise<Diagram>
   openDiagram: (id: string) => Promise<EditorEngine>
   locateDiagram: (id: string, cells: string[]) => Promise<void>
+  onLocalEditApplied?: (before: Diagram, after: Diagram) => void
   writable: boolean
   sendShortcut: SendShortcut
   onModelSettings: () => void
@@ -1339,7 +1341,8 @@ export function AiDiagramDialog({
       else {
         const target =
           currentDocument?.id === review.base.id && engine ? engine : await openDiagram(review.base.id)
-        applyLocalEdit(target, review.base, review.candidate)
+        if (applyLocalEdit(target, review.base, review.candidate))
+          onLocalEditApplied?.(review.base, target.getSnapshot().document)
         diagramId = review.base.id
       }
       setCreatedId(undefined)
@@ -1388,7 +1391,8 @@ export function AiDiagramDialog({
       if (draft?.candidate) assertLocalEditBase(draft.candidate.document, row.base)
       else {
         const target = currentDocument?.id === row.base.id && engine ? engine : await openDiagram(row.base.id)
-        applyLocalEdit(target, row.base, candidate)
+        if (applyLocalEdit(target, row.base, candidate))
+          onLocalEditApplied?.(row.base, target.getSnapshot().document)
       }
       const applied = [...crossReview.applied, row.base.id]
       const remaining = crossReview.rows.some((item) => item.candidate && !applied.includes(item.base.id))

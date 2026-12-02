@@ -100,6 +100,10 @@ function Tool({
 const editableTarget = (target: EventTarget | null) =>
   target instanceof HTMLElement && !!target.closest('input,textarea,select,[contenteditable="true"]')
 
+export type CanvasFocus =
+  | { diagramId: string; cells: string[] }
+  | { diagramId: string; before: Diagram; revision: number }
+
 export function App({
   engine,
   initialWarning,
@@ -130,6 +134,7 @@ export function App({
   onSaveDrawing,
   onSaveTemplate,
   canvasFocus,
+  onCanvasRevealHandled,
 }: {
   engine: EditorEngine
   initialWarning: string
@@ -159,7 +164,8 @@ export function App({
   onPreferencesChange?: (patch: Partial<Preferences>) => void
   onSaveDrawing?: () => void
   onSaveTemplate?: () => void
-  canvasFocus?: { diagramId: string; cells: string[] }
+  canvasFocus?: CanvasFocus
+  onCanvasRevealHandled?: (request: CanvasFocus) => void
 }) {
   const state = useSyncExternalStore(engine.subscribe, engine.getSnapshot),
     doc = state.document
@@ -169,17 +175,22 @@ export function App({
     file = useRef<HTMLInputElement>(null)
   const nameInput = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
-    if (canvasFocus?.diagramId !== doc.id || !canvasFocus.cells.length) return
-    const ids = canvasFocus.cells.filter(
-      (id) =>
-        engine.getSnapshot().document.nodes.some((node) => node.id === id) ||
-        engine.getSnapshot().document.edges.some((edge) => edge.id === id),
-    )
-    if (!ids.length) return
+    if (canvasFocus?.diagramId !== doc.id) return
     // The adapter restores the active sheet's view on its first frame.
     let focusFrame = 0
     const restoreFrame = requestAnimationFrame(() => {
       focusFrame = requestAnimationFrame(() => {
+        const document = engine.getSnapshot().document
+        if ('before' in canvasFocus) {
+          if (document.revision === canvasFocus.revision)
+            adapter.current?.revealSequenceFrames(canvasFocus.before, document)
+          onCanvasRevealHandled?.(canvasFocus)
+          return
+        }
+        const ids = canvasFocus.cells.filter(
+          (id) => document.nodes.some((node) => node.id === id) || document.edges.some((edge) => edge.id === id),
+        )
+        if (!ids.length) return
         engine.setSelection(ids)
         adapter.current?.focus(ids)
       })
@@ -188,7 +199,7 @@ export function App({
       cancelAnimationFrame(restoreFrame)
       cancelAnimationFrame(focusFrame)
     }
-  }, [canvasFocus, doc.id, engine])
+  }, [canvasFocus, doc.id, engine, onCanvasRevealHandled])
   const aiPanelState = useRef({ aiDocked, onShowProperties })
   aiPanelState.current = { aiDocked, onShowProperties }
   const draggedKind = useRef<NodeKind | null>(null)
