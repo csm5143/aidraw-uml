@@ -1,10 +1,20 @@
-# AIdraw Studio
+<p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
 
-**面向课设和毕业设计的开源 UML 编辑器。** 用文字或附件生成可编辑的 UML 图，在同一对话里逐步修改，也能直接在画布上拖拽、连线和排版。
+<h1 align="center">AIdraw Studio</h1>
 
-**简体中文** · [English](README.en.md)
+<p align="center"><strong>从课设需求到可编辑的 UML 图</strong><br>用文字或附件起稿，在同一个对话里微调，也可以直接编辑画布。</p>
 
-[快速开始](#快速开始) · [AI 画图](#ai-画图) · [支持的图种](#支持的图种) · [反馈问题](https://github.com/csm5143/aidraw-uml/issues)
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#ai-画图">AI 画图</a> ·
+  <a href="#支持的图种">支持的图种</a> ·
+  <a href="LICENSE">MIT 许可证</a>
+</p>
+
+<p align="center">
+  <a href=".github/assets/workspace.webp"><img src=".github/assets/workspace.webp" width="1000" alt="实验室设备借还活动图，左侧为图形库，中间为已应用的画布，右侧保留 AI 对话"></a>
+  <br><sub>实验室设备借还 · AI 对话与已保存的活动图 · 点击查看大图</sub>
+</p>
 
 ## 快速开始
 
@@ -19,19 +29,26 @@ npm run dev
 
 打开 [本机工作台](http://127.0.0.1:5173/)。手动画图、保存和导出无需 API Key。想先看看效果，可从「图纸库 → 模板」打开示例。
 
-![AIdraw Studio 工作台，画布上打开了带泳道的报修活动图](.github/assets/workspace.webp)
-
 ## AI 画图
 
-1. 打开「设置 → 模型」，填写兼容 Chat Completions 的 API 地址、模型 ID 和 API Key，点「测试连接」后保存。
-2. 在右侧「AI 画图」描述需求，或拖入 PDF、DOCX、Markdown 等材料。用图片作参考时，需要支持图像输入的模型。
-3. 预览后继续用自然语言修改。要改某根线，可以先在画布上选中它，再说明新的起点或终点，核对后应用。
+```mermaid
+flowchart LR
+    Input["描述需求或上传附件"] --> Draft["AI 生成草稿"]
+    Draft --> Review["预览并核对"]
+    Review --> Apply["应用到画布并导出"]
+    Review -.->|在同一对话里微调| Draft
+```
 
-**可以先试这句**
+先在「设置 → 模型」填写兼容 Chat Completions 的 API 地址、模型 ID 和 API Key。右侧对话支持拖入 PDF、DOCX、Markdown 等材料。使用参考图片时，选择支持图像输入的模型。
 
-> 为宿舍报修画一张带泳道的活动图。学生提交报修，系统检查信息，缺失就退回补充，信息齐全后派给维修员。维修员完成维修并回填结果。
+要改某根线，可以先在画布上选中它，再告诉 AI 新的起点或终点。一份材料需要多张图时，可在一条消息里列出图种和范围，逐张预览后保存为一组。
 
-同一份课设需要多张图时，可以在一条消息里列出图种和范围，逐张预览后保存为一组。较长的对话会整理早期消息中的项目规则和图纸约束，方便接着改。
+<details>
+<summary>查看截图中的起稿提示词</summary>
+
+> 画「实验室设备借还」泳道活动图。学生泳道中，初始和补交材料都先经过同一个合并节点，再提交借用申请。管理员审核：缺资料时回学生泳道补交，齐全则发放设备，归还时检查设备。资产系统按完好或损坏更新库存或创建维修单，汇合后关闭借用单。
+
+</details>
 
 <details>
 <summary>环境变量与数据存放</summary>

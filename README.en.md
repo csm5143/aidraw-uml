@@ -1,10 +1,20 @@
-# AIdraw Studio
+<p align="center"><a href="README.md">简体中文</a> · <strong>English</strong></p>
 
-**An open-source UML editor for coursework and capstone projects.** Turn a prompt or an attachment into an editable UML diagram, refine it in the same chat, and adjust shapes and connectors directly on the canvas.
+<h1 align="center">AIdraw Studio</h1>
 
-[简体中文](README.md) · **English**
+<p align="center"><strong>Turn coursework requirements into editable UML diagrams</strong><br>Start with a prompt or attachment, refine it in chat, and edit on the canvas.</p>
 
-[Quick start](#quick-start) · [Draw with AI](#draw-with-ai) · [Diagram types](#diagram-types) · [Report an issue](https://github.com/csm5143/aidraw-uml/issues)
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#draw-with-ai">Draw with AI</a> ·
+  <a href="#diagram-types">Diagram types</a> ·
+  <a href="LICENSE">MIT License</a>
+</p>
+
+<p align="center">
+  <a href=".github/assets/workspace.webp"><img src=".github/assets/workspace.webp" width="1000" alt="The AI-generated lab equipment lending activity diagram on the canvas next to its original chat"></a>
+  <br><sub>Lab equipment lending · AI chat and the saved activity diagram · Click to enlarge</sub>
+</p>
 
 ## Quick start
 
@@ -19,19 +29,26 @@ npm run dev
 
 Open the [local editor](http://127.0.0.1:5173/). You can draw, save, and export without an API key. To try a built-in example, open **图纸库 → 模板** (Diagram Library → Templates). The editor interface is currently in Simplified Chinese.
 
-![AIdraw Studio showing a repair request activity diagram with swimlanes](.github/assets/workspace.webp)
-
 ## Draw with AI
 
-1. Open **设置 → 模型** (Settings → Model). Enter a Chat Completions-compatible API URL, model ID, and API key. Select **测试连接** (Test connection), then save.
-2. Describe your diagram in **AI 画图** (AI Drawing), or drop in a document such as a PDF, DOCX, or Markdown file. Image references require a model that accepts image input.
-3. Review the preview and continue refining it in chat. To reconnect a line, select it on the canvas, describe the new source or target, then review and apply the change.
+```mermaid
+flowchart LR
+    Input["Prompt or attachment"] --> Draft["AI drafts the diagram"]
+    Draft --> Review["Review the preview"]
+    Review --> Apply["Apply and export"]
+    Review -.->|Refine in the same chat| Draft
+```
 
-**Try this prompt**
+Open **设置 → 模型** (Settings → Model) and enter a Chat Completions-compatible API URL, model ID, and API key. You can drop PDF, DOCX, or Markdown files into the chat. Image references require a model that accepts image input.
 
-> 画一张带泳道的活动图。Model dorm repairs with three swimlanes: student, system, and technician. The student files a request. The system asks for missing details and assigns complete requests to the technician, who carries out the repair and records the result.
+To reconnect a line, select it on the canvas and describe the new source or target. To draft a set from the same material, start with `请生成一整套 UML 图` (generate a complete UML diagram set), then list the required diagram types and what each should cover. Review the previews and save them as a group.
 
-The opening sentence means “Draw an activity diagram with swimlanes.” To trigger a batch, start with `请生成一整套 UML 图` (generate a complete UML diagram set), then list the required diagram types and their scope. You can review each preview and save the diagrams as a group. In longer chats, AIdraw summarizes earlier requirements and diagram constraints so you can keep working on the same project.
+<details>
+<summary>Read the screenshot prompt in English</summary>
+
+> Draw a swimlane activity diagram for lab equipment lending. In the student lane, the initial flow and the path for submitting missing documents converge at a merge before the student submits the request. The administrator checks the request. If documents are missing, return to the student lane. Otherwise, issue the equipment and inspect it on return. The asset system updates inventory if the equipment is intact, or opens a repair ticket if it is damaged. Merge the two paths, then close the loan record.
+
+</details>
 
 <details>
 <summary>Environment variables and data storage</summary>
