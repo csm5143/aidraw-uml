@@ -1245,8 +1245,8 @@
 .ai-drawing-panel .ai-dialog-header {
   flex: 0 0 auto;
   gap: 8px;
-  padding: 5px 12px;
-  min-height: 43px;
+  padding: 8px 16px;
+  min-height: 48px;
   border-color: var(--wb-line);
 }
 .ai-floating .ai-dialog-header {
@@ -1258,7 +1258,7 @@
   cursor: grabbing;
 }
 .ai-drawing-panel .ai-dialog-header h2 {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 650;
 }
 .ai-drawing-panel .ai-dialog-icon {
@@ -1456,8 +1456,7 @@
   max-height: 100px;
   overflow: auto;
 }
-.ai-coursework-material,
-.ai-review-target {
+.ai-coursework-material {
   display: block;
   color: var(--wb-quiet);
   overflow: hidden;
@@ -1612,11 +1611,11 @@
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 14px 12px 8px;
+  padding: 16px 16px 8px;
 }
 .ai-message {
   display: flex;
@@ -1629,8 +1628,8 @@
   flex: none;
   max-width: 100%;
   padding: 4px 2px;
-  font-size: 13px;
-  line-height: 1.6;
+  font-size: 14px;
+  line-height: 1.65;
   overflow-wrap: anywhere;
 }
 .ai-turn p {
@@ -1640,13 +1639,16 @@
 .ai-turn.is-assistant p + p {
   margin-top: 6px;
 }
+.ai-turn.is-assistant {
+  padding-inline: 0;
+}
 .ai-turn.is-user {
   align-self: flex-end;
   max-width: 92%;
   border: 1px solid var(--wb-line);
-  border-radius: 9px;
-  padding: 7px 10px;
-  background: var(--wb-control);
+  border-radius: 12px;
+  padding: 8px 12px;
+  background: var(--wb-active);
 }
 .ai-turn-files,
 .ai-queued-files {
@@ -1720,18 +1722,128 @@
 .dfd-flow-review blockquote p {
   margin-block: 4px;
 }
-.workspace-root .ai-preview-toggle {
-  justify-self: start;
-  display: inline-flex;
+.ai-preview-card {
+  gap: 0;
+  border: 1px solid var(--wb-control-line);
+  border-radius: 12px;
+  background: var(--wb-control);
+}
+.ai-preview-heading {
+  display: flex;
   align-items: center;
-  gap: 6px;
-  min-height: 30px;
-  padding: 0 9px;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px;
+}
+.workspace-root .ai-preview-toggle {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--wb-ink);
+  cursor: pointer;
+  text-align: start;
+}
+.ai-preview-name {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+  line-height: 20px;
+}
+.ai-preview-name strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+.ai-preview-name small {
+  color: var(--wb-quiet);
   font-size: 12px;
 }
-.ai-preview-toggle[aria-expanded='true'] svg {
-  transform: rotate(180deg);
+.ai-preview-toggle svg { flex: none; color: var(--wb-label); }
+.ai-preview-more { position: relative; flex: none; }
+.ai-preview-more > summary {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 36px;
+  border-radius: 6px;
+  color: var(--wb-label);
+  cursor: pointer;
+  list-style: none;
 }
+.ai-preview-more > summary::-webkit-details-marker { display: none; }
+.ai-preview-more > summary:hover,
+.ai-preview-more[open] > summary { background: var(--wb-active); }
+.ai-preview-menu {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: calc(100% + 4px);
+  inset-inline-end: 0;
+  padding: 4px;
+  border: 1px solid var(--wb-control-line);
+  border-radius: 8px;
+  background: var(--wb-surface);
+  box-shadow: 0 8px 24px var(--wb-shadow);
+}
+.ai-preview-menu .button {
+  min-height: 36px;
+  gap: 8px;
+  white-space: nowrap;
+}
+.ai-preview-card .ai-preview-status { margin: 0 12px 8px; }
+.ai-preview-card > .ai-review-details:not([hidden]) { gap: 0; }
+.ai-preview-card .ai-review-details > :is(.ai-warnings, .ai-change-list) { margin: 8px 12px; }
+.ai-drawing-panel .ai-preview-card .generation-preview { background: var(--wb-control); }
+.ai-preview-card .ai-preview-actions {
+  align-items: center;
+  padding: 12px;
+}
+.ai-preview-card .ai-preview-actions .button { min-height: 40px; }
+.generation-preview-paper {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  background: #fbfbfd;
+  color: #414147;
+}
+.generation-preview-paper-toolbar {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  padding: 6px 8px;
+  border-block-end: 1px solid #dedee4;
+  background: #f4f4f6;
+}
+.generation-preview-paper .generation-canvas { position: relative; }
+.generation-preview-paper .generation-zoom-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid #dedee4;
+  border-radius: 8px;
+  background: #fff;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.generation-preview-paper .generation-zoom-controls span { min-width: 38px; text-align: center; }
+.workspace-root .generation-preview-paper .generation-zoom-controls .tool {
+  width: 28px;
+  height: 28px;
+  color: #414147;
+}
+.workspace-root .generation-preview-paper .generation-zoom-controls .tool:hover { background: #eeeef1; }
+.workspace-root .generation-preview-paper .generation-zoom-controls .tool:focus-visible { outline-color: #595961; }
+.generation-preview-paper .generation-fit { margin-inline-start: 4px; }
 .ai-progress,
 .ai-chat-error {
   flex: none;
@@ -1751,12 +1863,6 @@
 }
 .ai-chat-recovery p {
   margin: 5px 0;
-}
-.ai-chat-target {
-  margin: 0;
-  font-size: 12px;
-  color: var(--wb-quiet);
-  overflow-wrap: anywhere;
 }
 .ai-critique {
   border: 1px solid var(--wb-line);
@@ -1856,31 +1962,35 @@
 .ai-chat-composer {
   flex: none;
   display: grid;
-  gap: 3px;
-  margin: 8px 12px 12px;
-  padding: 7px 8px 6px;
+  gap: 12px;
+  margin: 8px 16px 16px;
+  padding: 12px 12px 8px;
   border: 1px solid var(--wb-control-line);
-  border-radius: 12px;
+  border-radius: 16px;
   background: var(--wb-control);
 }
 .ai-chat-composer:has(> textarea:focus) {
-  border-color: color-mix(in srgb, var(--wb-canvas-selection) 72%, var(--wb-control-line));
-  background: color-mix(in srgb, var(--wb-canvas-selection) 5%, var(--wb-control));
+  border-color: var(--wb-field-focus);
+  background: var(--wb-field-active);
 }
 .ai-chat-composer textarea {
   width: 100%;
-  min-height: 42px;
-  max-height: 23dvh;
+  min-width: 0;
+  min-height: min(72px, 19dvh);
+  max-height: min(168px, 28dvh);
   resize: vertical;
-  padding: 2px 3px;
+  padding: 0 4px;
   border: 0;
   outline: 0;
   background: transparent;
   color: var(--wb-ink);
-  caret-color: var(--wb-canvas-selection);
+  caret-color: var(--wb-ink);
   font: inherit;
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 16px;
+  line-height: 24px;
+}
+@supports (field-sizing: content) {
+  .ai-chat-composer textarea { field-sizing: content; }
 }
 .ai-chat-composer textarea::placeholder {
   color: var(--wb-quiet);
@@ -1910,12 +2020,13 @@
 .ai-chat-tools {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  border-top: 1px solid var(--wb-line);
+  padding-top: 8px;
 }
 .ai-selection-context {
-  order: 1;
   color: var(--wb-quiet);
-  font-size: 11px;
+  font-size: 12px;
 }
 .ai-supplement-context {
   display: inline-flex;
@@ -1939,9 +2050,6 @@
   min-width: 26px;
   min-height: 26px;
 }
-.ai-chat-tools .ai-send {
-  order: 2;
-}
 .ai-review .ai-preview-changed {
   filter: drop-shadow(0 0 2px #6a9ee8);
 }
@@ -1949,14 +2057,21 @@
   stroke: #3274c6;
   stroke-width: 2.6;
 }
-.ai-chat-tools .tool {
-  min-width: 30px;
-  min-height: 30px;
+.ai-chat-tools :is(.ai-attach, .ai-send) {
+  flex: none;
+  width: var(--wb-header-control-height);
+  height: var(--wb-header-control-height);
+  border-radius: 8px;
+}
+@media (pointer: coarse) {
+  .ai-chat-tools :is(.ai-attach, .ai-send) {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 .workspace-root .ai-chat-tools .ai-send {
   margin-inline-start: auto;
   border: 1px solid var(--wb-control-line);
-  border-radius: 7px;
   background: var(--wb-primary);
   color: var(--wb-on-primary);
 }
@@ -2422,7 +2537,7 @@
       background-color 200ms cubic-bezier(0.22, 1, 0.36, 1),
       border-color 200ms cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .workspace-root :is(.color-trigger, .ai-preview-toggle, .palette-group-toggle) svg {
+  .workspace-root :is(.color-trigger, .palette-group-toggle) svg {
     transition: transform 140ms ease-out;
   }
   .workspace-root :is(.color-popover, .dropdown, .canvas-context-menu, .ai-floating) {

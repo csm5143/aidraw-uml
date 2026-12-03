@@ -3,6 +3,7 @@ import { inspectDrawing } from '../core/checks'
 import type { Diagram } from '../core/model'
 import { buildLocalEdit, localOperationsSchema } from './ai-local-edit'
 import { inspectAiRoutes } from './ai-route-checks'
+import { inspectCourseworkCoverage, type CourseworkRequirements } from './coursework-coverage'
 
 export const critiqueAnswerSchema = z
   .object({
@@ -92,6 +93,7 @@ export function validateCritique(
   sources: string[],
   selected: string[] = [],
   allowSuggestions = true,
+  requirements: CourseworkRequirements = [],
 ): CritiqueAnswer {
   const known = new Set([...doc.nodes, ...doc.edges].map(({ id }) => id))
   const selectedSet = new Set(selected)
@@ -149,7 +151,21 @@ export function validateCritique(
     }
   }
   const seen = new Set<string>()
+  const coverage: CritiqueAnswer['findings'] = inspectCourseworkCoverage(doc, requirements)
+    .filter(({ cells }) => !selectedSet.size || cells.some((id) => selectedSet.has(id)))
+    .slice(0, 8).map(({ message, cells, operations }) => {
+      let validated: unknown
+      if (allowSuggestions && operations && (!selectedSet.size || cells.every((id) => selectedSet.has(id)))) {
+        try {
+          if (buildLocalEdit(doc, operations).changes.length) validated = operations
+        } catch {
+          // Keep the requirement visible when a local edit would violate diagram constraints.
+        }
+      }
+      return { title: message.slice(0, 120), detail: message, severity: 'warning', origin: 'drawing', cells: cells.slice(0, 8), operations: validated }
+    })
   const findings = [
+    ...coverage,
     ...localCritique(doc, selectedSet).map((finding) => sanitize(finding, 'drawing')),
     ...answer.findings.map((finding) => sanitize(finding, 'model')),
   ]

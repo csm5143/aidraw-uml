@@ -37,7 +37,7 @@ import {
   separateAiLines,
 } from './ai-local-routing'
 import { measureAiRoutes } from './ai-route-checks'
-import { applyLayoutOperation, layoutOperations } from './ai-local-layout'
+import { applyLayoutOperation, layoutOperations, placeInsertedLaneSteps } from './ai-local-layout'
 import {
   positionSequenceMessage,
   sequenceBranches,
@@ -1158,6 +1158,21 @@ function unfinishedActivityPaths(document: Diagram) {
   return document.nodes.filter((n) => reached.has(n.id) && !finishes.has(n.id))
 }
 
+function reuseActivityMerges(before: Diagram, doc: Diagram) {
+  const priorEdges = new Set(before.edges.map(({ id }) => id))
+  const priorNodes = new Map(before.nodes.map((node) => [node.id, node]))
+  const beforeFlows = before.edges.filter(({ kind }) => kind === 'controlFlow')
+  const flows = doc.edges.filter(({ kind }) => kind === 'controlFlow')
+  for (const edge of flows) {
+    if (priorEdges.has(edge.id) || !edge.guard || priorNodes.get(edge.target)?.kind !== 'action') continue
+    const inputs = beforeFlows.filter(({ target }) => target === edge.target)
+    if (inputs.length !== 1 || priorNodes.get(inputs[0].source)?.kind !== 'merge') continue
+    const merge = inputs[0].source
+    const outputs = flows.filter(({ source }) => source === merge)
+    if (outputs.length === 1 && outputs[0].target === edge.target) edge.target = merge
+  }
+}
+
 export function buildLocalEdit(
   base: Diagram,
   raw: unknown,
@@ -1435,6 +1450,7 @@ export function buildLocalEdit(
         n.height = height
       }
     }
+  if (doc.diagramType === 'activity') reuseActivityMerges(validated, doc)
   for (const edge of doc.edges) if (touchedEdges.has(edge.id)) checkRelation(doc, edge)
   for (const [edgeId, providerId] of expectedProviders) {
     const edge = find(doc.edges, edgeId, '接口关系')
@@ -1475,6 +1491,13 @@ export function buildLocalEdit(
   const positionedLabels = new Set(
     operations.data.flatMap((op) => (op.type === 'positionLabel' ? [op.id] : [])),
   )
+  if (doc.diagramType === 'activity') {
+    const positioned = new Set(operations.data.flatMap((op) =>
+      op.type === 'alignNodes' || op.type === 'nudgeNodes' ? op.ids : [],
+    ))
+    const assignedLanes = new Set(operations.data.flatMap((op) => (op.type === 'moveToLane' ? [op.id] : [])))
+    placeInsertedLaneSteps(validated, doc, positioned, assignedLanes)
+  }
   if (doc.diagramType === 'state') assertLocalStateChanges(validated, doc)
   if (doc.diagramType === 'dfd') {
     const oldIssues = new Set(inspectDfd(validated).map(({ code, id, message }) => JSON.stringify([code, id, message])))

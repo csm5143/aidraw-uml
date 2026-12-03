@@ -13,6 +13,7 @@ import {
 import { hasAncestor, isNestedContainer } from './containment'
 import { edgeDiagramType } from './uml'
 import { inspectDfd, inspectDfdParent, isDfdBubble } from './dfd'
+import { inspectEr } from './er'
 import { dfdCaptionConflicts } from './orthogonal-layout'
 
 function hitsEllipse(
@@ -92,6 +93,7 @@ export function inspectDrawing(doc: Diagram, parent?: Diagram | null): Issue[] {
   const issues = [
     ...inspectDiagram(doc).map((issue) => ({ ...issue, code: 'drawing.basic', ids: [issue.id] })),
     ...inspectUml(doc),
+    ...inspectEr(doc),
     ...(parent && doc.dfdContext?.parentDiagramId === parent.id
       ? dfdIssues.filter(({ code }) => code !== 'dfd.unbalanced')
       : dfdIssues),

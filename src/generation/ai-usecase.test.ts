@@ -6,6 +6,9 @@ import { compileSpec } from './compile'
 import { readExisting } from './existing-draft'
 import { applyExisting, reconcile } from './reconcile'
 import { compileAiDraft, validateAiDraft } from './ai-draft'
+import { extractSpec } from './extract'
+import { crossesNode } from '../core/checks'
+import { edgeCaption, relationVisual } from '../core/uml'
 import { findDraftOmissions } from './ai-draft-coverage'
 import { activitySamples } from './activity-samples'
 import { classSample } from './class-sample'
@@ -46,6 +49,48 @@ const provider = (...responses: Response[]) => {
   return call
 }
 const signal = () => new AbortController().signal
+
+describe('AI use-case layout', () => {
+  const withDependencies = {
+    ...spec,
+    usecases: [...spec.usecases, { id: 'check', name: '核验资料' }, { id: 'print', name: '打印凭证' }],
+    relations: [...spec.relations,
+      { kind: 'include', source: 'review', target: 'check' },
+      { kind: 'extend', source: 'print', target: 'review' },
+    ],
+  }
+
+  it('groups mandatory and optional behaviors without a frame and preserves their arrow direction', () => {
+    const { document, warnings } = compileAiDraft('usecase', withDependencies)
+    expect(document.nodes.every((n) => n.kind !== 'boundary' && !n.parentId)).toBe(true)
+    const node = (label: string) => document.nodes.find((n) => n.label === label)!
+    const main = node('审核商品')
+    expect(node('管理员').x).toBeLessThan(main.x)
+    for (const [kind, name, source, target] of [
+      ['include', '核验资料', main, node('核验资料')],
+      ['extend', '打印凭证', node('打印凭证'), main],
+    ] as const) {
+      expect(node(name).x).toBeGreaterThan(main.x + main.width)
+      const edge = document.edges.find((e) => e.kind === kind)!
+      expect(edge).toMatchObject({ source: source.id, target: target.id })
+      expect(edgeCaption(edge)).toBe(`«${kind}»`)
+      expect(relationVisual(edge)).toMatchObject({ dashed: true, none: false })
+    }
+    expect(document.edges.some((edge) => crossesNode(document, edge))).toBe(false)
+    expect(warnings).not.toContainEqual(expect.stringContaining('归入系统边界'))
+  })
+
+  it('round-trips a frameless drawing through structure editing and honors an explicit frame', () => {
+    const { document } = compileAiDraft('usecase', withDependencies)
+    const edit = readExisting(document)
+    edit.draft.usecases.push({ rowId: 'new', name: '查看审核结果' })
+    edit.draft.relations.push({ rowId: 'new-link', kind: 'association', source: edit.draft.actors[0].rowId, target: 'new' })
+    const updated = reconcile(edit).document
+    expect(updated.nodes.find((n) => n.id === 'new')?.label).toBe('查看审核结果')
+    expect(compileSpec(extractSpec(updated)).document.nodes.some((n) => n.kind === 'boundary')).toBe(false)
+    expect(compileAiDraft('usecase', { ...spec, systemBoundary: true }).document.nodes.filter((n) => n.kind === 'boundary')).toHaveLength(1)
+  })
+})
 
 describe('unified AI conversation', () => {
   const chat = { mode: 'chat', prompt: '参考附件画设备借用流程', history: [], attachments: [] }

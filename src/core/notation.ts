@@ -1,6 +1,6 @@
 import { SWIMLANE } from './swimlanes'
 import type { DiagramNode } from './model'
-import { wrapLabel } from './text'
+import { fitDiamondLabel, verticalLabelRows, wrapLabel } from './text'
 import { commonPolygon, isCommonShape } from './common-shapes'
 import { lineDash } from './stroke'
 import { inkNodePoints, inkPath } from './freehand'
@@ -8,6 +8,7 @@ import { packageContentHeight, packageTabHeight, packageTabWidth, packageTabLabe
 import { profileAttributeText, profileConstraintLabel } from './profile'
 import { erKeyNames } from './er'
 import { isDfdBubble, isParallelDfdStore } from './dfd'
+import { ARCHITECTURE_LAYER_INSETS } from './containment'
 import {
   DEPLOY_DEPTH,
   deploymentHeader,
@@ -60,6 +61,23 @@ export function erColumnText(column: NonNullable<DiagramNode['erColumns']>[numbe
 function erTableLines(node: DiagramNode) {
   return [node.label, node.erModule || '', ...(node.erColumns ?? []).map(erColumnText)]
     .map((text) => text ? wrapLabel(text, node.width - 24, node.style.fontSize).length : 0)
+}
+
+const architectureFont = 'SimSun, Songti SC, Noto Serif CJK SC, serif'
+function architectureTitleWidth(node: DiagramNode) {
+  return (node.kind === 'architectureLayer' ? ARCHITECTURE_LAYER_INSETS.left : node.width) - 26
+}
+
+function architectureText(node: DiagramNode) {
+  const [title, ...detail] = node.label.split('\n')
+  const width = architectureTitleWidth(node)
+  const size = node.style.fontSize
+  const description = detail.join('\n')
+  const detailSize = Math.max(10, size - 3)
+  const titleHeight = wrapLabel(title, width, size).length * size * 1.4
+  const detailHeight = description ? wrapLabel(description, width, detailSize).length * detailSize * 1.4 : 0
+  const gap = detailHeight ? 7 : 0
+  return { title, description, width, detailSize, titleHeight, detailHeight, gap }
 }
 export function nodeParts(n: DiagramNode, containsItems = false, portInward = false): Part[] {
   if (n.ink) {
@@ -146,6 +164,27 @@ function notationParts(n: DiagramNode, containsItems: boolean, portInward: boole
       tag: 'ellipse',
       attrs: { cx: w / 2, cy: h / 2, rx: w / 2 - r, ry: h / 2 - r, ...base, ...extra },
     })
+  if (n.kind === 'functionRoot' || n.kind === 'functionModule') {
+    rect(0, 0, w, h)
+    const vertical = n.kind === 'functionModule'
+    const width = w - 16
+    const lines = vertical ? verticalLabelRows(n.label) : wrapLabel(n.label, width, f)
+    txt(lines.join('\n'), w / 2, h / 2 - (lines.length - 1) * f * 0.7, width, {
+      textAnchor: 'middle',
+      fontFamily: architectureFont,
+    })
+    return parts
+  }
+  if (n.kind === 'architectureLayer' || n.kind === 'architectureBox') {
+    rect(0, 0, w, h)
+    const { title, description, width, detailSize, titleHeight, detailHeight, gap } = architectureText(n)
+    const top = (h - titleHeight - detailHeight - gap) / 2
+    const x = n.kind === 'architectureLayer' ? ARCHITECTURE_LAYER_INSETS.left / 2 : w / 2
+    const style = { textAnchor: 'middle', fontFamily: architectureFont }
+    txt(title, x, top + f * 0.7, width, style)
+    if (description) txt(description, x, top + titleHeight + gap + detailSize * 0.7, width, style, detailSize)
+    return parts
+  }
   if (n.kind === 'dfdExternal' || n.kind === 'dfdProcess' || n.kind === 'dfdStore') {
     const code = n.dfdNumber
     if (isDfdBubble(n)) {
@@ -215,14 +254,11 @@ function notationParts(n: DiagramNode, containsItems: boolean, portInward: boole
     const label = n.kind === 'erAttribute' && n.erKey === 'fk' ? `FK  ${n.label}` : n.label
     const labelWidth = w * (n.kind === 'erRelationship' ? 0.55 : n.kind === 'erAttribute' ? 0.75 : 0.86)
     const lines = wrapLabel(label, labelWidth, f).length
-    const module = n.kind === 'erEntity' && n.erModule
-    const moduleLines = module ? wrapLabel(module, labelWidth, f).length : 0
-    const y = h / 2 - (lines + moduleLines - 1) * f * 0.7
+    const y = h / 2 - (lines - 1) * f * 0.7
     txt(label, w / 2, y, labelWidth, {
       textAnchor: 'middle',
       ...(n.erKey === 'pk' || n.erKey === 'pk-fk' ? { textDecoration: 'underline' } : {}),
     })
-    if (module) txt(module, w / 2, y + lines * f * 1.4, labelWidth, { textAnchor: 'middle' })
     return parts
   }
   if (n.kind === 'text') {
@@ -458,7 +494,11 @@ function notationParts(n: DiagramNode, containsItems: boolean, portInward: boole
   }
   if (['decision', 'merge', 'choice'].includes(n.kind)) {
     path(`M ${w / 2} 0 L ${w} ${h / 2} L ${w / 2} ${h} L 0 ${h / 2} Z`)
-    if (n.label) txt(n.label, w / 2, h / 2, w * 0.6, { textAnchor: 'middle' })
+    if (n.label) {
+      const { lines, fontSize, lineHeight } = fitDiamondLabel(n)
+      if (lines.length)
+        txt(lines.join('\n'), w / 2, h / 2 - (lines.length - 1) * lineHeight / 2, w, { textAnchor: 'middle' }, fontSize)
+    }
     return parts
   }
   if (['fork', 'join'].includes(n.kind)) {
@@ -503,6 +543,10 @@ function notationParts(n: DiagramNode, containsItems: boolean, portInward: boole
   return parts
 }
 export function contentSize(n: DiagramNode) {
+  if (n.kind === 'architectureLayer' || n.kind === 'architectureBox') {
+    const { titleHeight, detailHeight, gap } = architectureText(n)
+    return { width: n.width, height: Math.ceil(titleHeight + detailHeight + gap + 26) }
+  }
   if (n.kind === 'erTable')
     return { width: n.width, height: Math.ceil(Math.max(58, 36 + erTableLines(n).reduce((a, b) => a + b, 0) * n.style.fontSize * 1.4)) }
   if (n.kind === 'compositePart' || n.kind === 'compositeFrame') {

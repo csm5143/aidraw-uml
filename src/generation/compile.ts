@@ -10,15 +10,21 @@ import {
 } from '../core/model'
 import { projectAttachment } from '../core/geometry'
 import { crossesNode, routeAssociations } from './routing'
-import { layoutSpec } from './layout'
+import { layoutSpec, layoutUseCaseGroups } from './layout'
 import { validateSpec, inspectSpec } from './spec'
 
 export type Candidate = { document: Diagram; warnings: string[] }
 
-export function compileSpec(input: unknown, columns?: number): Candidate {
+export function compileSpec(input: unknown, columns?: number, defaultBoundary = true): Candidate {
   const spec = validateSpec(input),
-    layout = layoutSpec(spec, columns),
-    boundary = { ...makeNode('boundary', layout.boundary), ...layout.boundary, label: spec.title }
+    showBoundary = spec.systemBoundary ?? defaultBoundary,
+    grouped = !showBoundary && columns === undefined ? layoutUseCaseGroups(spec) : undefined,
+    legacy = grouped ? undefined : layoutSpec(spec, columns),
+    layout = grouped ?? legacy!,
+    frame = legacy?.boundary,
+    boundary = showBoundary && frame
+      ? { ...makeNode('boundary', frame), ...frame, label: spec.title }
+      : undefined
   const map = new Map<string, DiagramNode>()
   for (const [kind, items, placements] of [
     ['actor', spec.actors, layout.actors],
@@ -26,19 +32,18 @@ export function compileSpec(input: unknown, columns?: number): Candidate {
   ] as const) {
     for (const item of items) {
       const p = placements.find((n) => n.id === item.id)!
+      const origin = (kind === 'usecase' && !boundary && frame) || { x: 0, y: 0 }
       const node: DiagramNode = {
-        ...makeNode(kind, { x: p.x, y: p.y }),
-        x: p.x,
-        y: p.y,
+        ...makeNode(kind, { x: p.x + origin.x, y: p.y + origin.y }),
         width: p.width,
         height: p.height,
         label: item.name,
-        ...(kind === 'usecase' ? { parentId: boundary.id } : {}),
+        ...(kind === 'usecase' && boundary ? { parentId: boundary.id } : {}),
       }
       map.set(item.id, node)
     }
   }
-  const nodes = [boundary, ...map.values()]
+  const nodes = boundary ? [boundary, ...map.values()] : [...map.values()]
   const edges = spec.relations.map((r) => {
     const a = map.get(r.source)!,
       b = map.get(r.target)!,

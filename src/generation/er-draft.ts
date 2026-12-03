@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { crossesNode } from '../core/checks'
-import { chenCardinalities, erColumnSchema, erScopeSchema } from '../core/er'
+import { chenCardinalities, erColumnSchema, erMissingCardinalityWarning, erScopeSchema } from '../core/er'
 import { emptyDiagram, makeEdge, makeNode, newId, validateDiagram, type DiagramNode } from '../core/model'
 import { contentSize, erColumnText } from '../core/notation'
 import { routeOrthogonal } from '../core/orthogonal-layout'
@@ -170,13 +170,6 @@ export function compileEr(input: unknown): Candidate {
         )
         node.height = Math.max(node.height, contentSize(node).height)
       } else {
-        if (entity.module) {
-          const lines = [node.label, entity.module].reduce(
-            (sum, value) => sum + wrapLabel(value, node.width * 0.86, 14).length,
-            0,
-          )
-          node.height = Math.max(node.height, lines * 20 + 20)
-        }
         attributes(node, entity.attributes)
       }
       nodes.set(entity.id, node)
@@ -212,7 +205,7 @@ export function compileEr(input: unknown): Candidate {
   }
   const warnings = spec.assumptions.map((item) => `待确认：${item}`)
   if (spec.relationships.some((link) => link.participants.some((part) => !part.cardinality)))
-    warnings.push('有参与端未标基数，请按业务规则补充。')
+    warnings.push(erMissingCardinalityWarning)
   if (!crow) {
     warnings.push(...layoutChen(doc))
   } else if (doc.nodes.length <= 55 && doc.edges.length <= 75) {

@@ -12,8 +12,11 @@ import { PACKAGE_INSET, packageTabHeight } from './package-notation'
 import { isCompositeOwner, placeCompositePort } from './composite'
 
 const isComponentMember = (kind: NodeKind) => kind === 'component' || kind === 'interface'
+export const ARCHITECTURE_LAYER_INSETS = { left: 168, right: 20, top: 18, bottom: 18 }
 export const containmentLabel = (kind: NodeKind) =>
-  kind === 'compositePort'
+  kind === 'architectureBox'
+    ? '所属架构层'
+    : kind === 'compositePort'
     ? '所属边框'
     : kind === 'compositePart'
       ? '所属外框'
@@ -29,6 +32,7 @@ export const isNestedKind = (kind: NodeKind) =>
   kind === 'compositePort' ||
   kind === 'package' ||
   kind === 'profileStereotype' ||
+  kind === 'architectureBox' ||
   isDeploymentKind(kind) ||
   isComponentMember(kind)
 export const isNestedContainer = (kind: NodeKind) =>
@@ -36,6 +40,7 @@ export const isNestedContainer = (kind: NodeKind) =>
   kind === 'package' ||
   kind === 'profileFrame' ||
   kind === 'groupFrame' ||
+  kind === 'architectureLayer' ||
   isDeploymentTarget(kind)
 export const canContain = (child: NodeKind, parent: NodeKind) =>
   (child === 'compositePart' && parent === 'compositeFrame') ||
@@ -43,9 +48,11 @@ export const canContain = (child: NodeKind, parent: NodeKind) =>
   (child === 'package' && parent === 'package') ||
   (child === 'profileStereotype' && parent === 'profileFrame') ||
   (parent === 'groupFrame' && isComponentMember(child)) ||
+  (child === 'architectureBox' && parent === 'architectureLayer') ||
   canDeployInside(child, parent)
 
 export const containerInsets = (parent: DiagramNode) => {
+  if (parent.kind === 'architectureLayer') return ARCHITECTURE_LAYER_INSETS
   if (parent.kind === 'compositeFrame') return { left: 52, right: 52, top: 60, bottom: 48 }
   if (parent.kind === 'compositePart') return { left: 0, right: 0, top: 0, bottom: 0 }
   if (parent.kind === 'groupFrame') return { left: 20, right: 20, top: 40, bottom: 20 }

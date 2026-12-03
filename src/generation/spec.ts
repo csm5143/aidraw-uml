@@ -13,6 +13,7 @@ export const useCaseSpecSchema = z
   .object({
     specVersion: z.literal(1),
     title: name.refine((s) => !/[\r\n]/.test(s)),
+    systemBoundary: z.boolean().optional(),
     actors: z
       .array(item.extend({ name: name.refine((s) => !/[\r\n]/.test(s)) }))
       .min(1)

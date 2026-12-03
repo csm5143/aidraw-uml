@@ -189,6 +189,18 @@ describe('E-R diagrams', () => {
     expect(validateDiagram(JSON.parse(JSON.stringify(document)))).toEqual(document)
   })
 
+  it.each(['module', 'system'] as const)('keeps Chen entity names separate from their %s metadata', (scope) => {
+    const { document } = compileEr({ ...example, scope, notation: 'chen', entities: [{ ...entities[0], module: '学生' }, entities[1]] })
+    const names = document.nodes.filter(({ kind }) => kind === 'erEntity')
+    for (const node of names) {
+      expect(node.erModule).toBeTruthy()
+      expect(nodeParts(node).filter(({ tag }) => tag === 'text').map(({ text }) => text)).toEqual([node.label])
+    }
+    const svg = renderSvg(document).svg
+    expect(svg).not.toContain('设备借用</text>')
+    expect(svg.match(/>学生<\/text>/g)).toHaveLength(1)
+  })
+
   it('keeps one shared table in a system diagram and exports key and crow-foot notation', () => {
     const { document } = compileEr({ ...example, scope: 'system', notation: 'crow' })
     expect(document.nodes).toHaveLength(2)

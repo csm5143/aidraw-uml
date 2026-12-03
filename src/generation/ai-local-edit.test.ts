@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { EditorEngine } from '../core/editor'
 import { bankSample } from '../core/samples'
 import { emptyDiagram, makeEdge, makeNode } from '../core/model'
-import { contentSize } from '../core/notation'
+import { contentSize, nodeParts } from '../core/notation'
 import { compileAiDraft } from './ai-draft'
 import {
   applyLocalEdit,
@@ -20,8 +20,202 @@ import { inspectAiRoutes, measureAiRoutes, routeEntersEndpoint, routePoints } fr
 import { crossesNode } from '../core/checks'
 import { END } from './activity-spec'
 import { relationVisual } from '../core/uml'
+import { labelOverflows, fitDiamondLabel } from '../core/text'
+import { activityLaneHeaders, activityRouteHitsHeader } from './activity-layout'
+
+function menuLaneDiagram() {
+  return compileAiDraft('activity', {
+    specVersion: 1,
+    title: '菜单规划与饮食记录系统',
+    mode: 'lanes',
+    roles: [
+      { id: 'family', name: '家庭成员' },
+      { id: 'system', name: '系统' },
+    ],
+    steps: [
+      { id: 'create', kind: 'action', label: '创建本周菜单', roleId: 'family', next: 'choose' },
+      { id: 'choose', kind: 'action', label: '选择菜品', roleId: 'family', next: 'done' },
+      {
+        id: 'done',
+        kind: 'decision',
+        label: '菜品是否已选完',
+        roleId: 'family',
+        branches: [
+          { guard: '还有菜品待选', target: 'choose' },
+          { guard: '选菜完成', target: 'list' },
+        ],
+      },
+      { id: 'list', kind: 'action', label: '生成备菜清单', roleId: 'system', next: 'view' },
+      { id: 'view', kind: 'action', label: '查看备菜清单并按单备菜', roleId: 'family', next: END },
+    ],
+  }).document
+}
 
 describe('AI local edits', () => {
+  it('places an inserted menu action in flow order without hugging the lane divider', () => {
+    const base = menuLaneDiagram()
+    const { nodes, edges } = base
+    const group = nodes.find((node) => node.lanes)!
+    const list = nodes.find((node) => node.label === '生成备菜清单')!
+    const completed = edges.find((edge) => edge.guard === '选菜完成')!
+    const decision = nodes.find((node) => node.id === completed.source)!
+    const preview = buildLocalEdit(base, [
+      { type: 'addNode', id: 'summarize', kind: 'action', name: '按食材汇总用量', near: list.id },
+      { type: 'reconnect', id: completed.id, target: 'summarize' },
+      { type: 'addRelation', id: 'next', kind: 'controlFlow', source: 'summarize', target: list.id },
+    ])
+    const result = preview.document
+    const inserted = result.nodes.find((node) => node.id === 'summarize')!
+    const guarded = result.edges.find((edge) => edge.id === completed.id)!
+    const next = result.edges.find((edge) => edge.id === 'next')!
+    const divider = group.x + group.lanes![0].width
+    expect(inserted).toMatchObject({ parentId: group.id, laneId: list.laneId })
+    expect(inserted.y + inserted.height / 2).toBeGreaterThanOrEqual(decision.y + decision.height / 2)
+    expect(inserted.y + inserted.height).toBeLessThan(list.y)
+    expect(routePoints(result, next)).toHaveLength(2)
+    expect(guarded).toMatchObject({ source: decision.id, target: inserted.id, guard: '选菜完成' })
+    const path = routePoints(result, guarded)
+    expect(
+      path.slice(1).every((point, i) => point.x !== path[i].x || Math.abs(point.x - divider) >= 20),
+    ).toBe(true)
+    expect(crossesNode(result, guarded)).toBe(false)
+    expect(result.nodes.filter((node) => node.id !== inserted.id)).toEqual(nodes)
+    expect(result.edges.filter((edge) => edge !== guarded && edge !== next)).toEqual(
+      edges.filter((edge) => edge !== completed),
+    )
+
+    const engine = new EditorEngine(base)
+    const snapshot = engine.getSnapshot().document
+    expect(applyLocalEdit(engine, snapshot, preview)).toBe(true)
+    engine.undo()
+    expect(engine.getSnapshot().document.nodes).toEqual(nodes)
+    expect(engine.getSnapshot().document.edges).toEqual(edges)
+    engine.redo()
+    expect(engine.getSnapshot().document.nodes).toEqual(result.nodes)
+    expect(engine.getSnapshot().document.edges).toEqual(result.edges)
+  })
+
+  it.each([
+    'near the review step',
+    'without a placement hint',
+    'reconnecting the terminal edge at its source',
+  ])('places a new menu confirmation below the list when the model responds %s', (variant) => {
+    const before = menuLaneDiagram()
+    const completed = before.edges.find(({ guard }) => guard === '选菜完成')!
+    const base = buildLocalEdit(before, [
+      { type: 'addNode', id: 'summarize', kind: 'action', name: '按食材汇总用量', near: completed.target },
+      { type: 'reconnect', id: completed.id, target: 'summarize' },
+      { type: 'addRelation', id: 'next', kind: 'controlFlow', source: 'summarize', target: completed.target },
+    ]).document
+    const final = base.nodes.find(({ kind }) => kind === 'activityFinal')!
+    const view = base.nodes.find(({ label }) => label === '查看备菜清单并按单备菜')!
+    const choose = base.nodes.find(({ label }) => label === '选择菜品')!
+    const originalRetry = base.edges.find(({ guard }) => guard === '还有菜品待选')!
+    const finish = base.edges.find(({ target }) => target === final.id)!
+    const fromEnd = variant === 'reconnecting the terminal edge at its source'
+    const enter = {
+      type: 'addRelation',
+      id: 'enter',
+      kind: 'controlFlow',
+      source: view.id,
+      target: 'confirmation',
+    }
+    const confirm = {
+      type: 'addRelation',
+      id: 'confirmed',
+      kind: 'controlFlow',
+      source: 'confirmation',
+      target: final.id,
+      fields: { guard: '清单没问题' },
+    }
+    const preview = buildLocalEdit(base, [
+      {
+        type: 'addNode',
+        id: 'confirmation',
+        kind: 'decision',
+        name: '清单是否有漏选菜品？',
+        ...(variant === 'without a placement hint' ? {} : { near: fromEnd ? completed.target : view.id }),
+      },
+      ...(fromEnd
+        ? [
+            { type: 'reconnect', id: finish.id, source: 'confirmation' },
+            { type: 'editRelation', id: finish.id, fields: confirm.fields },
+            enter,
+          ]
+        : [{ type: 'reconnect', id: finish.id, target: 'confirmation' }, confirm]),
+      {
+        type: 'addRelation',
+        id: 'retry',
+        kind: 'controlFlow',
+        source: 'confirmation',
+        target: choose.id,
+        fields: { guard: '有菜漏选，补选' },
+      },
+    ])
+    const { document } = preview
+    const confirmation = document.nodes.find(({ id }) => id === 'confirmation')!
+    expect(confirmation.y).toBeGreaterThan(view.y + view.height)
+    expect(confirmation.laneId).toBe(view.laneId)
+    expect(labelOverflows(confirmation)).toBe(false)
+    expect(fitDiamondLabel(confirmation).fontSize).toBe(confirmation.style.fontSize)
+    expect(document.nodes.find(({ id }) => id === final.id)!.y).toBeGreaterThan(
+      confirmation.y + confirmation.height,
+    )
+    expect(document.edges.find(({ id }) => id === 'retry')).toMatchObject({
+      source: confirmation.id,
+      target: originalRetry.target,
+      guard: '有菜漏选，补选',
+    })
+    expect(document.edges.find(({ id }) => id === (fromEnd ? finish.id : 'confirmed'))).toMatchObject({
+      source: confirmation.id,
+      target: final.id,
+      guard: '清单没问题',
+    })
+    expect(inspectAiRoutes(document)).toEqual([])
+    expect(preview.warnings).toEqual([])
+    const retry = document.edges.find(({ id }) => id === 'retry')!
+    const leftmost = (edge: typeof retry) => Math.min(...routePoints(document, edge).map(({ x }) => x))
+    expect(leftmost(originalRetry) - leftmost(retry)).toBeGreaterThanOrEqual(20)
+    const headers = activityLaneHeaders(document.nodes)
+    for (const edge of document.edges.filter(
+      ({ source, target }) => source === confirmation.id || target === confirmation.id,
+    )) {
+      const path = routePoints(document, edge)
+      expect(activityRouteHitsHeader(path, headers)).toBe(false)
+      expect(path.slice(1).every((p, i) => p.x === path[i].x || p.y === path[i].y)).toBe(true)
+    }
+    expect(document.edges.some((edge) => crossesNode(document, edge))).toBe(false)
+    expect(
+      document.nodes.filter(
+        ({ id, kind }) => id !== confirmation.id && id !== final.id && kind !== 'swimlaneGroup',
+      ),
+    ).toEqual(base.nodes.filter(({ id, kind }) => id !== final.id && kind !== 'swimlaneGroup'))
+    expect(
+      document.edges.filter(({ id }) => ![finish.id, 'confirmed', 'enter', 'retry'].includes(id)),
+    ).toEqual(base.edges.filter(({ id }) => id !== finish.id))
+
+    const engine = new EditorEngine(base)
+    expect(applyLocalEdit(engine, engine.getSnapshot().document, preview)).toBe(true)
+    engine.undo()
+    expect(engine.getSnapshot().document.nodes).toEqual(base.nodes)
+    expect(engine.getSnapshot().document.edges).toEqual(base.edges)
+    engine.redo()
+    expect(engine.getSnapshot().document.nodes).toEqual(document.nodes)
+    expect(engine.getSnapshot().document.edges).toEqual(document.edges)
+  })
+
+  it('renders the complete Chinese question inside a legacy 64-pixel decision', () => {
+    const decision = { ...makeNode('decision', { x: 0, y: 0 }), label: '清单是否有漏选菜品？' }
+    const rows = nodeParts(decision).filter(({ tag }) => tag === 'text')
+    expect(rows.map(({ text }) => text).join('')).toBe(decision.label)
+    for (const { attrs, text } of rows) {
+      const size = Number(attrs.fontSize)
+      const halfInk = ([...text!].length * size) / 2
+      const edge = Math.abs(Number(attrs.y) - decision.height / 2) + size * 0.62
+      expect(halfInk / (decision.width / 2) + edge / (decision.height / 2)).toBeLessThan(1)
+    }
+  })
+
   it('removes old cross-lane bends when the end of an equipment return flow changes lanes', () => {
     const drawing = compileAiDraft('activity', {
       specVersion: 1,

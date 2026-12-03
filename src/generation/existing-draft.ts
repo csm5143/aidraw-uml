@@ -26,32 +26,33 @@ export type ExistingRelation = ExistingUseCaseDraft['relations'][number]
 export type ExistingEdit = {
   createdId?: string
   base: Diagram
-  boundaryId: string
+  boundaryId?: string
   token: string
   draft: ExistingUseCaseDraft
   draftRevision: number
 }
 export function readExisting(input: Diagram): ExistingEdit {
   const base = clone(validateDiagram(input)),
-    boundaries = base.nodes.filter((n) => n.kind === 'boundary')
+    boundaries = base.nodes.filter((n) => n.kind === 'boundary'),
+    boundary = boundaries[0]
   if (
     base.diagramType !== 'usecase' ||
-    boundaries.length !== 1 ||
-    boundaries[0].parentId ||
+    boundaries.length > 1 ||
+    boundary?.parentId ||
     base.nodes.some((n) =>
       n.kind === 'actor'
         ? !!n.parentId
         : n.kind === 'usecase'
-          ? n.parentId !== boundaries[0].id
+          ? n.parentId !== boundary?.id
           : n.kind !== 'boundary',
     )
   )
-    throw Error('修改结构需要单个无嵌套系统边界、根级参与者，且所有用例归属该边界；请先在画布调整')
+    throw Error('修改结构支持无外框用例图或所有用例归属单个系统边界的用例图；请先在画布调整')
   if (base.edges.some((edge) => edge.pendingRelation)) throw Error('请先在画布接好待连接的关系，再修改结构。')
   const node = (n: Diagram['nodes'][number]) => ({ rowId: n.id, existingId: n.id, name: n.label })
   const edit: ExistingEdit = {
     base,
-    boundaryId: boundaries[0].id,
+    boundaryId: boundary?.id,
     token: newId(),
     draftRevision: 0,
     draft: {

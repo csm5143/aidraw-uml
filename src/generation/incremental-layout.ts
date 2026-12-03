@@ -10,7 +10,18 @@ const intersects = (
   a.x + a.width + padding > b.x &&
   a.y < b.y + b.height + padding &&
   a.y + a.height + padding > b.y
-export function placeNewNodes(base: Diagram, doc: Diagram, boundaryId: string, added: Set<string>) {
+export function placeNewNodes(base: Diagram, doc: Diagram, boundaryId: string | undefined, added: Set<string>) {
+  if (boundaryId === undefined) {
+    const retained = doc.nodes.filter(({ id }) => !added.has(id))
+    let y = Math.max(60, ...retained.map((n) => n.y + n.height + 48))
+    for (const node of doc.nodes.filter(({ id }) => added.has(id))) {
+      const peers = retained.filter(({ kind }) => kind === node.kind)
+      const x = peers.length ? Math.min(...peers.map((n) => n.x)) : node.kind === 'actor' ? 50 : 310
+      Object.assign(node, dimensions(node.label, node.kind === 'actor'), { x, y })
+      y += node.height + 48
+    }
+    return
+  }
   const boundary = doc.nodes.find((n) => n.id === boundaryId)!,
     original = base.nodes.find((n) => n.id === boundaryId)!
   const oldCases = doc.nodes.filter((n) => n.kind === 'usecase' && !added.has(n.id)),

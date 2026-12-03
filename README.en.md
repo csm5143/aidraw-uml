@@ -43,11 +43,14 @@ Open **设置 → 模型** (Settings → Model) and enter a Chat Completions-com
 
 To reconnect a line, select it on the canvas and describe the new source or target. To draft a set from the same material, start with `请生成一整套 UML 图` (generate a complete UML diagram set), then list the required diagram types and what each should cover. Review the previews and save them as a group.
 
-### v0.23.0-alpha.1 preview
+### v0.24.0-alpha.1 preview
 
+- **Recreate an editable diagram from an image.** Upload a coursework diagram and send it. AIdraw checks names, connections, and arrow directions against the image. The preview flags details to confirm, and you can make local edits in chat before saving. AIdraw recalculates node positions and routes.
+- **Frameless use cases and coursework layouts.** New AI-generated use case diagrams are frameless by default. Main and supporting use cases occupy separate columns, with `«include»` and `«extend»` based on the described behavior. Function structure diagrams support vertical labels, and layered architecture diagrams group components and show calls across layers.
 - **Review and edit in the same chat.** Review the entire drawing or a selection. Locate findings on the canvas and preview supported suggestions. AIdraw checks the diagram version before applying an edit, and you can undo it afterward. Sequence edits can target messages and branches. State machine edits can update transition triggers, guards, and effects.
 - **Split diagrams or narrow the scope.** Break down a data flow diagram by process and check each child diagram against the parent inputs and outputs. Preview an E-R relationship overview and separate attribute sheets. If generation exceeds the diagram limit, ask for a split plan or specify the core scope for the current turn.
-- **Manage rules and repair drafts.** View, correct, or withdraw remembered rules in the Rules and Memory panel. When a state machine or DFD draft has an error in a supported field, AIdraw can ask the model to patch that field and validate the result again.
+- **Manage rules and repair drafts.** When the chat has remembered rules, open Conversation History and expand Rules and Memory to view, correct, or withdraw them. When a state machine or DFD draft has an error in a supported field, AIdraw can ask the model to patch that field and validate the result again.
+- **Check coverage against the brief.** The preview checks explicitly stated DFD directions, E-R attribute owners, and endpoint cardinalities. When the diagram has a single valid target for a missing item, you can fill it in the preview and confirm before saving or applying the change.
 
 <details>
 <summary>Read the screenshot prompt in English</summary>
@@ -73,6 +76,7 @@ Local diagnostics record the diagram type, attempt outcomes, error codes, elapse
 - **Behavioral** — Use case, activity, and state machine
 - **Interaction** — Sequence and communication
 - **Data modeling and analysis** — Chen and crow's-foot E-R diagrams, and layered data flow diagrams (DFDs)
+- **System design** — function structure diagrams and layered system architecture diagrams
 
 All listed diagram types can be drawn by hand or drafted with AI. AIdraw is a preview release focused on common coursework workflows.
 

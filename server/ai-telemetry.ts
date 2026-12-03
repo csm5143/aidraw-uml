@@ -12,7 +12,7 @@ const metricAttempt = z.object({
   inputTokens: tokens,
   outputTokens: tokens,
   outcome: z.enum(['valid', 'question', 'invalid-draft', 'provider-error']),
-  phase: z.enum(['initial', 'repair', 'final-repair', 'reasoned-repair', 'compact', 'er-key-review']),
+  phase: z.enum(['initial', 'repair', 'final-repair', 'reasoned-repair', 'compact', 'er-key-review', 'image-review']),
   errorCodes: z.array(z.string().regex(metricLabel)).optional(),
   repairMode: z.enum(['patch', 'full']).optional(),
 })

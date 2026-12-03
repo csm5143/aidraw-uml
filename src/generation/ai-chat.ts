@@ -12,6 +12,7 @@ import { collectionPlanSchema, collectionRepliesSchema } from './ai-collection'
 import { erDiagramPattern } from '../core/er'
 import { dfdContextSchema, dfdDiagramPattern } from '../core/dfd'
 import { dfdFlowReviewSchema } from './dfd-review'
+import { courseworkRequirementsSchema } from './coursework-coverage'
 
 export const AI_ATTACHMENT_COUNT = 3
 export const AI_IMAGE_BYTES = 4 * 1024 * 1024
@@ -233,14 +234,16 @@ export const aiRouteDecisionSchema = z.object({
 const singleChatAnswerSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('question'), message: z.string().trim().min(1).max(500) }).strict(),
   z.object({ action: z.literal('reply'), message: z.string().trim().min(1).max(1200) }).strict(),
-  z.object({ action: z.literal('dfdReview'), review: dfdFlowReviewSchema }).strict(),
+  z.object({ action: z.literal('dfdReview'), review: dfdFlowReviewSchema, coverageRequirements: courseworkRequirementsSchema.optional() }).strict(),
   critiqueAnswerSchema,
   z
     .object({
       action: z.literal('generate'),
       diagramType: z.enum(AI_DIAGRAM_KINDS),
       spec: z.unknown(),
+      referenceWarnings: coverageWarningsSchema.optional(),
       coverageWarnings: coverageWarningsSchema.optional(),
+      coverageRequirements: courseworkRequirementsSchema.optional(),
     })
     .strict(),
   z
@@ -248,6 +251,7 @@ const singleChatAnswerSchema = z.discriminatedUnion('action', [
       action: z.literal('edit'),
       operations: z.unknown(),
       coverageWarnings: coverageWarningsSchema.optional(),
+      coverageRequirements: courseworkRequirementsSchema.optional(),
     })
     .strict(),
   crossDiagramAnswerSchema,

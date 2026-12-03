@@ -1,3 +1,4 @@
+import { Minus, Plus, Scan } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CanvasAdapter } from '../canvas/adapter'
 import { EditorEngine } from '../core/editor'
@@ -15,6 +16,7 @@ export function GenerationPreview({
   onError,
   checkRoutes = false,
   routeFindings,
+  inCard = false,
 }: {
   candidate: Candidate
   focusIds?: string[]
@@ -22,6 +24,7 @@ export function GenerationPreview({
   onError?: (message: string) => void
   checkRoutes?: boolean
   routeFindings?: RouteFinding[]
+  inCard?: boolean
 }) {
   const host = useRef<HTMLDivElement>(null),
     adapter = useRef<CanvasAdapter | null>(null)
@@ -34,7 +37,9 @@ export function GenerationPreview({
   )
   const activeIssue = located && routeIssues.includes(located) ? located : undefined
   const { dfdLevel, dfdContext } = candidate.document
-  const dfdBalance = dfdContext && dfdBalanceMessage(dfdContext.flows, dfdBoundary(candidate.document), dfdContext.parentNumber)
+  const dfdBalance =
+    dfdContext &&
+    dfdBalanceMessage(dfdContext.flows, dfdBoundary(candidate.document), dfdContext.parentNumber)
   useEffect(() => {
     if (!host.current) return
     const canvas = new CanvasAdapter(
@@ -82,43 +87,67 @@ export function GenerationPreview({
     views.forEach((view) => view?.classList.add('ai-preview-route-issue'))
     return () => views.forEach((view) => view?.classList.remove('ai-preview-route-issue'))
   }, [candidate, activeIssue])
+  const controls = (
+    <div className="generation-zoom-controls" role="group" aria-label="预览缩放">
+      <button
+        type="button"
+        className="tool"
+        aria-label="缩小候选图"
+        onClick={() => adapter.current?.zoom(-0.1)}
+      >
+        <Minus size={15} aria-hidden="true" />
+      </button>
+      <span>{Math.round(zoom * 100)}%</span>
+      <button
+        type="button"
+        className="tool"
+        aria-label="放大候选图"
+        onClick={() => adapter.current?.zoom(0.1)}
+      >
+        <Plus size={15} aria-hidden="true" />
+      </button>
+      <button
+        type="button"
+        className="tool generation-fit"
+        aria-label="适应预览"
+        title="适应预览"
+        onClick={() => {
+          setLocated(undefined)
+          adapter.current?.fit(24)
+        }}
+      >
+        <Scan size={16} aria-hidden="true" />
+      </button>
+    </div>
+  )
+  const canvas = (
+    <div
+      className="generation-canvas"
+      ref={host}
+      aria-label={`候选${diagramDefinitions[candidate.document.diagramType].name}画布`}
+    />
+  )
   return (
     <div className="generation-preview">
-      <div className="generation-preview-toolbar">
-        <span>{dfdLevel === 'context' ? '顶层数据流图' : dfdLevel === 'level1' ? '首次分解数据流图' : dfdLevel === 'subprocess' ? `加工 ${dfdContext?.parentNumber} 的分解图` : '候选图'} · 只读预览</span>
-        <div>
-          <button
-            type="button"
-            className="tool"
-            aria-label="缩小候选图"
-            onClick={() => adapter.current?.zoom(-0.1)}
-          >
-            −
-          </button>
-          <span>{Math.round(zoom * 100)}%</span>
-          <button
-            type="button"
-            className="tool"
-            aria-label="放大候选图"
-            onClick={() => adapter.current?.zoom(0.1)}
-          >
-            +
-          </button>
-          <button
-            type="button"
-            className="button"
-            onClick={() => {
-              setLocated(undefined)
-              adapter.current?.fit(24)
-            }}
-          >
-            适应预览
-          </button>
+      {!inCard && (
+        <div className="generation-preview-toolbar">
+          <span>
+            {dfdLevel === 'context'
+              ? '顶层数据流图'
+              : dfdLevel === 'level1'
+                ? '首次分解数据流图'
+                : dfdLevel === 'subprocess'
+                  ? `加工 ${dfdContext?.parentNumber} 的分解图`
+                  : '候选图'}{' '}
+            · 只读预览
+          </span>
+          {controls}
         </div>
-      </div>
+      )}
       {dfdContext && (
         <p className="subtle" role="status">
-          {dfdBalance || `与「${dfdContext.title}」${dfdContext.parentNumber ? `的加工 ${dfdContext.parentNumber}` : ''}的 ${dfdContext.flows.length} 条外部输入和输出一致。`}
+          {dfdBalance ||
+            `与「${dfdContext.title}」${dfdContext.parentNumber ? `的加工 ${dfdContext.parentNumber}` : ''}的 ${dfdContext.flows.length} 条外部输入和输出一致。`}
         </p>
       )}
       {!!routeIssues.length && (
@@ -144,11 +173,14 @@ export function GenerationPreview({
           </ul>
         </details>
       )}
-      <div
-        className="generation-canvas"
-        ref={host}
-        aria-label={`候选${diagramDefinitions[candidate.document.diagramType].name}画布`}
-      />
+      {inCard ? (
+        <div className="generation-preview-paper">
+          <div className="generation-preview-paper-toolbar">{controls}</div>
+          {canvas}
+        </div>
+      ) : (
+        canvas
+      )}
       {error && (
         <p role="alert" className="generation-error">
           {error}

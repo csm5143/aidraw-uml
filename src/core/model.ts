@@ -41,6 +41,10 @@ export const nodeKindSchema = z.enum([
   ...dfdKinds,
   ...deploymentKinds,
   'package',
+  'functionRoot',
+  'functionModule',
+  'architectureLayer',
+  'architectureBox',
   'action',
   'initial',
   'activityFinal',
@@ -299,6 +303,8 @@ export const diagramSchema = z
       'package',
       'er',
       'dfd',
+      'functionTree',
+      'architecture',
       'free',
     ]),
     revision: z.number().int().nonnegative(),
@@ -402,6 +408,10 @@ export const nodeNames: Record<NodeKind, string> = {
   executionEnvironment: '运行环境',
   artifact: '部署产物',
   package: '包',
+  functionRoot: '系统或模块标题',
+  functionModule: '功能项',
+  architectureLayer: '架构层',
+  architectureBox: '架构单元',
   action: '动作',
   initial: '初始',
   activityFinal: '活动终止',
@@ -453,6 +463,10 @@ export function makeNode(kind: NodeKind, position: Point, dfdNotation: DfdNotati
     executionEnvironment: [268, 200],
     artifact: [152, 75],
     package: [188, 104],
+    functionRoot: [280, 68],
+    functionModule: [48, 132],
+    architectureLayer: [720, 126],
+    architectureBox: [210, 80],
     action: [160, 64],
     initial: [32, 32],
     activityFinal: [36, 36],
@@ -579,6 +593,7 @@ export function validateDiagram(input: unknown): Diagram {
         (doc.diagramType === 'component' ||
           doc.diagramType === 'composite' ||
           doc.diagramType === 'profile' ||
+          doc.diagramType === 'architecture' ||
           doc.diagramType === 'deployment' ||
           doc.diagramType === 'package' ||
           doc.diagramType === 'free') &&
@@ -657,6 +672,7 @@ export function inspectDiagram(doc: Diagram): Issue[] {
   const issues: Issue[] = []
   const names = new Set<string>(),
     relations = new Set<string>()
+  const hasSystemBoundary = doc.nodes.some((node) => node.kind === 'boundary')
   for (const node of doc.nodes) {
     if (node.kind === 'freehand') continue
     const name = JSON.stringify([
@@ -695,7 +711,7 @@ export function inspectDiagram(doc: Diagram): Issue[] {
     ) {
       issues.push({ id: node.id, severity: 'warning', message: `「${node.label}」尚未连接其他图形` })
     }
-    if (node.kind === 'usecase' && !node.parentId)
+    if (node.kind === 'usecase' && !node.parentId && hasSystemBoundary)
       issues.push({ id: node.id, severity: 'info', message: `「${node.label}」尚未归入系统边界` })
   }
   for (const edge of doc.edges) {

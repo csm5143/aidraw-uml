@@ -1,4 +1,4 @@
-import { Info, PencilRuler, SlidersHorizontal, Sparkles, X } from 'lucide-react'
+import { Info, PencilRuler, SlidersHorizontal, Sparkles, Workflow, X } from 'lucide-react'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { version } from '../../package.json'
 import type { ExportPreferences, Preferences } from '../persistence/preferences'
@@ -59,9 +59,15 @@ export function SettingsDialog({
     >
       <div className="settings-shell">
         <header className="settings-header">
-          <h2 id="settings-title">设置</h2>
+          <div className="settings-header-title">
+            <span className="settings-brand-mark">
+              <Workflow size={19} aria-hidden="true" />
+            </span>
+            <strong className="settings-brand">AIdraw Studio</strong>
+            <h2 id="settings-title">设置</h2>
+          </div>
           <button className="tool" ref={closeButton} type="button" aria-label="关闭设置" onClick={onClose}>
-            <X size={18} />
+            <X size={18} aria-hidden="true" />
           </button>
         </header>
         <nav className="settings-nav" aria-label="设置分类">
@@ -71,6 +77,7 @@ export function SettingsDialog({
               <button
                 key={key}
                 className="settings-nav-item"
+                type="button"
                 aria-current={page === key ? 'page' : undefined}
                 onClick={() => setPage(key)}
               >
@@ -82,7 +89,6 @@ export function SettingsDialog({
         </nav>
         <div className="settings-content" key="settings-content">
           <div hidden={page !== 'model'}>
-            <h3>模型</h3>
             <ModelSettings />
           </div>
           {page === 'general' && (
@@ -181,7 +187,7 @@ export function SettingsDialog({
           {page === 'about' && (
             <>
               <h3>关于</h3>
-              <div className="settings-model-status">
+              <div className="settings-about-version">
                 <strong>AIdraw Studio</strong>
                 <span>版本 {version}</span>
               </div>

@@ -366,7 +366,6 @@ export class CanvasAdapter {
       },
       mousewheel: {
         enabled: true,
-        modifiers: readOnly ? ['ctrl', 'meta'] : undefined,
         zoomAtMousePosition: true,
         guard: (event) =>
           event.deltaY !== 0 &&

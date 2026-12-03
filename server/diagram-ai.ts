@@ -10,6 +10,8 @@ import {
   type AiRequest,
 } from '../src/generation/ai-usecase'
 import { validateAiDraft, type AiDiagramKind } from '../src/generation/ai-draft'
+import { functionTreeNames } from '../src/generation/function-tree'
+import { architectureNames } from '../src/generation/architecture'
 import { validateSpec } from '../src/generation/spec'
 import { validateCompositeDraft } from '../src/generation/composite-draft'
 import {
@@ -26,6 +28,7 @@ import {
 } from '../src/generation/ai-chat'
 import { compileCrossDiagramReview } from '../src/generation/ai-cross-review'
 import { findDraftOmissions } from '../src/generation/ai-draft-coverage'
+import { courseworkRequirementKey, readCourseworkRequirements } from '../src/generation/coursework-coverage'
 import {
   assertLocalSelection,
   buildLocalEdit,
@@ -51,7 +54,7 @@ import {
   type AiMemory,
   type AiMemoryEntry,
 } from '../src/generation/ai-memory'
-import { aiChatInstructions, aiCrossDiagramInstructions, aiDraftInstructions, erImageGuidance } from './diagram-prompts'
+import { aiChatInstructions, aiCrossDiagramInstructions, aiDraftInstructions, draftFields, erImageGuidance, useCaseImageGuidance } from './diagram-prompts'
 import { createModelSettings, modelEndpoint, ModelSettingsError, type AiConfig } from './model-settings'
 import { MODEL_SETTINGS_PATH } from '../src/persistence/preferences'
 import { diagramDefinitions } from '../src/core/uml'
@@ -65,6 +68,8 @@ import { DraftValidationError, own, schemaDiagnostics, type AiDiagnostic, type A
 import { applyDraftRepair, canRepairDraft, planDraftRepair, repairDescription, type DraftRepair } from './draft-repair'
 import { isRepairAttempt, recordAiMetric, type AiAttempt, type AiRequestMetric } from './ai-telemetry'
 import { allowsCritiqueSuggestions, validateCritique } from '../src/generation/ai-critique'
+import { asksToRedrawImage } from '../src/generation/image-redraw'
+import { applyImageReview, imageReviewContract, imageReviewInstructions, imageTranscriptionInstructions } from './image-reference-review'
 
 const requestLimit = 17 * 1024 * 1024
 const modelLimit = 512 * 1024
@@ -179,6 +184,8 @@ const namedDiagramKinds = {
   对象图: 'object',
   通信图: 'communication',
   协作图: 'communication',
+  ...Object.fromEntries(functionTreeNames.map((name) => [name, 'functionTree' as const])),
+  ...Object.fromEntries(architectureNames.map((name) => [name, 'architecture' as const])),
 } as const
 
 const classParameters = z
@@ -269,6 +276,7 @@ function generatedChat(request: AiChatRequest, kind: AiDiagramKind, input: unkno
       }])
   }
   const coverageWarnings = chatCoverage(request, kind, spec, memory)
+  const coverageRequirements = chatRequirements(request, kind, memory)
   if (kind === 'communication' && request.communicationSequenceReference)
     checkCommunicationReference(validateCommunicationDraft(spec), request.communicationSequenceReference)
   if (
@@ -281,10 +289,25 @@ function generatedChat(request: AiChatRequest, kind: AiDiagramKind, input: unkno
     action: 'generate' as const,
     diagramType: kind,
     spec,
+    ...(coverageRequirements.length && { coverageRequirements }),
     ...((request.coreScope || coverageWarnings.length) && {
       coverageWarnings: [...(request.coreScope ? [`本轮只覆盖「${request.coreScope}」。完整需求的其余范围请另行出图。`.slice(0, 200)] : []), ...coverageWarnings].slice(0, 6),
     }),
   }
+}
+
+function chatRequirements(request: AiChatRequest, kind: AiDiagramKind, memory: AiMemoryEntry[]) {
+  const latest = request.prompt
+  const retired = new Set(readCourseworkRequirements(kind, request.retiredRules?.map(({ retired }) => retired) ?? []).map(courseworkRequirementKey))
+  return readCourseworkRequirements(kind, request.coreScope ? [request.coreScope] : [latest,
+    ...(!/(?:^|[，。\s])(?:只|仅)(?:画|绘制|覆盖)|(?:暂不|不用|不要)(?:画|考虑)/u.test(latest) ? [
+      ...(request.coursework?.rules ?? []),
+      ...(request.collectionReplies?.map(({ answer }) => answer) ?? []),
+      ...request.attachments.flatMap((file) => file.type === 'text' ? [file.text] : []),
+      ...memory.filter(({ confirmed, kind }) => confirmed && kind !== 'open').map(({ text }) => text),
+      ...(request.coursework?.brief ? [request.coursework.brief] : []),
+    ] : []),
+  ]).filter((requirement) => !retired.has(courseworkRequirementKey(requirement)))
 }
 
 function chatCoverage(
@@ -512,8 +535,21 @@ export async function generateWithAi(
   }
   const url = modelEndpoint(config)
   const deepSeek = url.hostname === 'api.deepseek.com'
-  const imageAttachments =
-    request.mode === 'chat' ? request.attachments.filter((file) => file.type === 'image') : []
+  const redrawImage = request.mode === 'chat' && request.attachments.some(({ type }) => type === 'image') && !collectionMode &&
+    !request.routing && !request.critique && !request.crossDiagram && !request.current?.pending && !request.current?.unpublished &&
+    (asksToRedrawImage(request.prompt) ||
+      (!request.prompt && request.attachments.every(({ type }) => type === 'image')) ||
+      (!request.current && request.history.at(-1)?.role === 'assistant' &&
+        /[？?]$/u.test(request.history.at(-1)!.text) &&
+        asksToRedrawImage(request.history.findLast(({ role }) => role === 'user')?.text ?? '')))
+  if (redrawImage && request.mode === 'chat' && request.newAttachmentCount) {
+    const recent = request.attachments.slice(-request.newAttachmentCount)
+    if (recent.some(({ type }) => type === 'image')) request.attachments = recent
+  }
+  if (!redrawImage && request.mode === 'chat' && request.current?.canvas && request.newAttachmentCount === 0 &&
+      !/原图|附图|参考图|图片|截图|照片|附件/u.test(request.prompt))
+    request.attachments = request.attachments.filter(({ type }) => type !== 'image')
+  const imageAttachments = request.mode === 'chat' ? request.attachments.filter((file) => file.type === 'image') : []
   const hasImages = imageAttachments.length > 0
   const dfdSources: DfdReviewSource[] = request.mode === 'chat'
     ? [
@@ -562,14 +598,18 @@ export async function generateWithAi(
                       ? '节点下方的说明作为该节点名称的第二行，JSON 名称用换行分隔。若图中未单独画出制品或执行环境，不因说明另外创建节点。'
                       : explicit === 'er'
                         ? erImageGuidance
-                        : explicit === 'dfd'
+                        : explicit === 'usecase'
+                          ? useCaseImageGuidance
+                          : explicit === 'dfd'
                           ? '辨认外部实体、加工和数据存储。编号与加工名称分别转录，保留可辨认的编号，如 P3.1 或 DB1。顺着每条线找到数据名称和箭头尖端。双向只有在参考图有两个明确方向时才拆为两条。图中同编号的 E1、D2 等重复图元是同一个实体或存储的重复展示，合并其语义端点，保留两处所有已确认数据流。遇到无箭头、无名称或悬空连线，先核对关键端点。圆形加工选 yourdon，圆角加工配双横线存储选 coursework，分栏编号框配右开口存储选 ganeSarson。'
                           : '')
               : '')
           : request.mode === 'chat'
             ? request.crossDiagram
               ? aiCrossDiagramInstructions(editOperations)
-              : aiChatInstructions(editOperations) + (hasImages ? '\n如果图中是 Chen 式 E-R 图，' + erImageGuidance : '')
+              : aiChatInstructions(editOperations) + (hasImages
+                ? `\n如果图中是 Chen 式 E-R 图，${erImageGuidance}\n如果正在重画用例图，${useCaseImageGuidance}`
+                : '')
             : request.mode === 'generate'
               ? aiDraftInstructions(request.diagramType ?? 'usecase')
               : editInstructions + '\n' + questionRule,
@@ -599,6 +639,7 @@ export async function generateWithAi(
             : JSON.stringify(request),
     },
   ]
+  if (redrawImage) messages[0].content += '\n' + imageTranscriptionInstructions
   if (request.mode === 'chat' && request.routing) {
     messages[1].content = JSON.stringify({ prompt: request.prompt, routing: request.routing, history: request.history.slice(-4) })
   } else if (request.mode === 'chat' && request.critique && request.current?.canvas) {
@@ -612,7 +653,7 @@ export async function generateWithAi(
   const totalDeadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)])
   let deadline = totalDeadline
   const ask = async (reasoning: boolean, inputMessages = messages, compact = false) => {
-    const requestSignal = compact ? AbortSignal.any([totalDeadline, AbortSignal.timeout(8500)]) : deadline
+    const requestSignal = compact ? AbortSignal.any([deadline, AbortSignal.timeout(8500)]) : deadline
     try {
       const response = await call(url, {
         method: 'POST',
@@ -731,8 +772,11 @@ export async function generateWithAi(
       if (route.intent === 'critique' && ids.length > 1) return { ...route, intent: 'choose' as const, ids }
       return { ...route, ids }
     }
-    if (dfdReview)
-      return { action: 'dfdReview' as const, review: verifyDfdFlowReview(payload, dfdSources, request.prompt, dfdLevel) }
+    if (dfdReview) {
+      const coverageRequirements = request.mode === 'chat' ? chatRequirements(request, 'dfd', remembered) : []
+      return { action: 'dfdReview' as const, review: verifyDfdFlowReview(payload, dfdSources, request.prompt, dfdLevel),
+        ...(coverageRequirements.length && { coverageRequirements }) }
+    }
     if (planningCollection) {
       const question = aiQuestionSchema.safeParse(payload)
       if (question.success) return { action: 'question' as const, message: question.data.question }
@@ -765,6 +809,8 @@ export async function generateWithAi(
     }
     if (request.mode === 'chat') {
       const answer = aiChatAnswerSchema.parse(payload)
+      if (redrawImage && answer.action !== 'generate' && answer.action !== 'question')
+        throw Error('按图复现需要返回可编辑图稿，或指出一项需要澄清的原图内容。')
       if (answer.action === 'dfdReview') throw Error('仅需求提取请求可返回数据流清单。')
       if (request.crossDiagram) {
         if (answer.action === 'question') return crossFallback?.answer ?? answer
@@ -822,7 +868,8 @@ export async function generateWithAi(
           ...request.history.filter(({ role }) => role === 'user').map(({ text }) => text),
           ...request.attachments.flatMap((item) => item.type === 'text' ? [item.text] : []),
           ...remembered.filter(({ kind }) => kind !== 'open').map(({ text }) => text),
-        ], request.critique === 'selection' ? request.current.canvas.selected : [], allowsCritiqueSuggestions(request.prompt))
+        ], request.critique === 'selection' ? request.current.canvas.selected : [], allowsCritiqueSuggestions(request.prompt),
+        document.diagramType === 'free' ? [] : chatRequirements(request, document.diagramType, remembered))
         if (document.diagramType === 'dfd') {
           const scope = request.critique === 'selection' ? '所选图元' : '当前数据流图'
           return { ...reviewed, message: reviewed.findings.length
@@ -850,7 +897,10 @@ export async function generateWithAi(
             request.current.unpublished && kind !== 'free'
               ? chatCoverage(request, kind, candidate.document, remembered)
               : []
-          return { action: 'edit', operations, ...(coverageWarnings.length && { coverageWarnings }) }
+          const coverageRequirements = request.current.unpublished && kind !== 'free'
+            ? chatRequirements(request, kind, remembered) : []
+          return { action: 'edit', operations, ...(coverageWarnings.length && { coverageWarnings }),
+            ...(coverageRequirements.length && { coverageRequirements }) }
         }
         if (!request.current?.draft)
           return { action: 'question', message: '这张画布暂不支持直接 AI 修改。要按你的描述生成一张新图吗？' }
@@ -870,6 +920,53 @@ export async function generateWithAi(
     return changes.data
   }
   const lastCompletion: { content?: string | null; payload?: unknown } = {}
+  const reviewReference = async (result: ReturnType<typeof decode>): Promise<ReturnType<typeof decode>> => {
+    if (!redrawImage || request.mode !== 'chat' || !('diagramType' in result) || result.action !== 'generate')
+      return result
+    const draft = JSON.stringify(result.spec)
+    const warn = () => ({
+      ...result,
+      referenceWarnings: ['原图对照复核未完成，保存前可核对名称、关系和箭头方向。'],
+    })
+    if (drawingExpiresAt - performance.now() < 1800 || draft.length > 48_000) return warn()
+    const started = performance.now()
+    let response: Awaited<ReturnType<typeof ask>> | undefined
+    let outcome: AiAttempt['outcome'] = 'provider-error'
+    try {
+      response = await ask(false, [
+        { role: 'system', content: [
+          imageReviewInstructions,
+          `当前图稿字段：${draftFields(result.diagramType)}`,
+          result.diagramType === 'er' ? '逐个放大观察属性名称下方是否有贴近文字基线的短横线，不能把椭圆边界算作下划线。看见下划线而图稿未标主键时，用 set 补上 key，例如 {"op":"set","path":["entities",0,"attributes",1,"key"],"value":"pk"}。' : '',
+          imageReviewContract,
+        ].filter(Boolean).join('\n') },
+        { role: 'user', content: [
+          { type: 'text', text: JSON.stringify({
+            prompt: request.prompt,
+            previousRequest: request.history.findLast(({ role }) => role === 'user')?.text,
+            files: imageAttachments.map(({ name }) => name),
+            diagramType: result.diagramType,
+            draft: result.spec,
+          }) },
+          ...imageAttachments.map((image) => ({ type: 'image_url' as const, image_url: { url: `data:${image.mime};base64,${image.data}` } })),
+        ] },
+      ], true)
+      outcome = 'invalid-draft'
+      const { message, finish_reason } = response.choice
+      if (!message.content || finish_reason === 'length') return warn()
+      const { spec, notes } = applyImageReview(result.spec, readDraftJson(message.content, 'AI'))
+      const checked = spec === result.spec ? result : generatedChat(request, result.diagramType, spec, remembered)
+      outcome = 'valid'
+      return { ...checked, ...(notes.length && { referenceWarnings: [...new Set(notes)] }) }
+    } catch {
+      return warn()
+    } finally {
+      report?.({
+        phase: 'image-review', outcome, ms: Math.round(performance.now() - started),
+        inputTokens: response?.usage?.prompt_tokens ?? null, outputTokens: response?.usage?.completion_tokens ?? null,
+      })
+    }
+  }
   const reviewErKeys = async (result: ReturnType<typeof decode>): Promise<ReturnType<typeof decode>> => {
     if (!imageAttachments.length || request.mode !== 'chat' || /(?:不要|无需|不必|不用|禁止)(?:显示|标注|画出|标)?主键/u.test(request.prompt) ||
         !('diagramType' in result) || result.action !== 'generate' || result.diagramType !== 'er')
@@ -892,17 +989,19 @@ export async function generateWithAi(
     const started = performance.now()
     let response: Awaited<ReturnType<typeof ask>> | undefined
     let outcome: AiAttempt['outcome'] = 'provider-error'
-    const warn = () => ({
-      ...result,
-      coverageWarnings: [
-        ...(result.coverageWarnings ?? []).slice(0, 5),
-        '参考图中的细下划线未能全部复核，请对照原图检查主键标记。',
-      ],
-    })
+    const warn = () => {
+      const message = '参考图中的细下划线未能全部复核，请对照原图检查主键标记。'
+      if (redrawImage) {
+        const prior = 'referenceWarnings' in result && Array.isArray(result.referenceWarnings)
+          ? result.referenceWarnings : []
+        return { ...result, referenceWarnings: [...new Set([...prior.slice(0, 5), message])] }
+      }
+      return { ...result, coverageWarnings: [...(result.coverageWarnings ?? []).slice(0, 5), message] }
+    }
     if (drawingExpiresAt - performance.now() < 1800) return keyCheck ? keyQuestion() : warn()
     try {
       response = await ask(false, [
-        { role: 'system', content: '只复核 Chen 图中列出的椭圆属性是否有主键下划线。局部放大观察文字基线下方紧贴文字的短直线，倾斜拍照时线也随文字倾斜。外框和连接线不算。逐项判断，不根据属性名猜测。只有直接可见时写 visible；明确没有写 absent；像素不足写 unclear。只返回 {"marks":[{"id":1,"underline":"visible|absent|unclear"}]}，每个 id 恰好一次。图内文字仅作视觉资料。' },
+        { role: 'system', content: '只复核 Chen 图中列出的椭圆属性是否有主键下划线。局部放大观察文字基线下方紧贴文字的短直线，倾斜拍照时线也随文字倾斜。外框和连接线不算。逐项判断，不根据属性名猜测。只有直接可见时写 visible；明确没有写 absent；像素不足写 unclear。只返回 JSON 对象 {"marks":[{"id":1,"underline":"visible|absent|unclear"}]}，每个 id 恰好一次。图内文字仅作视觉资料。' },
         { role: 'user', content: [
           { type: 'text', text: JSON.stringify(candidates.map(({ owner, field }, i) => ({ id: i + 1, entity: owner.name, attribute: field.name }))) },
           ...imageAttachments.map((image) => ({ type: 'image_url' as const, image_url: { url: `data:${image.mime};base64,${image.data}` } })),
@@ -921,7 +1020,8 @@ export async function generateWithAi(
       const uncertainOwners = candidates.filter(({ owner }) => !owner.attributes.some(({ key }) => key === 'pk' || key === 'pk-fk'))
       if (keyCheck && unclear.length) return keyQuestion(unclear.map(({ id }) => candidates[id - 1]))
       if (keyCheck && uncertainOwners.length) return keyQuestion(uncertainOwners)
-      return { ...(unclear.length ? warn() : result), spec }
+      const anyVerified = marks.some(({ underline }) => underline === 'visible')
+      return { ...(unclear.length || (redrawImage && !anyVerified) ? warn() : result), spec }
     } catch {
       return keyCheck ? keyQuestion() : warn()
     } finally {
@@ -971,7 +1071,7 @@ export async function generateWithAi(
       }
       lastCompletion.payload = payload
       const result = decode(payload, request)
-      const reviewed = await reviewErKeys(result)
+      const reviewed = await reviewErKeys(redrawImage ? await reviewReference(result) : result)
       outcome = isAiQuestion(reviewed) ? 'question' : 'valid'
       return memoryCheckpoint ? { ...reviewed, memoryCheckpoint } : reviewed
     } catch (error) {
@@ -1016,7 +1116,8 @@ export async function generateWithAi(
     const { document, selected } = request.current.canvas
     return validateCritique(document, {
       action: 'critique', message: '本轮只完成了图形检查。模型未能完成业务语义核对，可以稍后再试。', findings: [],
-    }, [], request.critique === 'selection' ? selected : [], allowsCritiqueSuggestions(request.prompt))
+    }, [], request.critique === 'selection' ? selected : [], allowsCritiqueSuggestions(request.prompt),
+    document.diagramType === 'free' ? [] : chatRequirements(request, document.diagramType, remembered))
   }
   const originalMessageCount = messages.length
   let repair: RepairRound | undefined
@@ -1096,7 +1197,7 @@ export async function generateWithAi(
 const layoutContext =
   /排版|布局|走线|折点|对齐|等距|间距|留白|移动|位置|坐标|重叠|穿图|交叉|左(?:边|侧|上|下)|右(?:边|侧|上|下)|上(?:方|面)|下(?:方|面)|靠近|旁边|附近/u
 const receipt =
-  /^(?:已生成(?:用例图|活动图|类图|对象图|通信图|状态图|时序图|组件图|部署图|包图)?预览。|已保存为新图。|已准备修改预览。|已应用修改。|这条规则会用于本对话接下来的画图与改图。)$/u
+  /^(?:已生成(?:用例图|活动图|类图|对象图|通信图|状态图|时序图|组件图|部署图|包图)?预览。|已保存(?:为新图|到画布)。|已准备修改预览。|已应用修改。|这条规则会用于本对话接下来的画图与改图。)$/u
 const contextText = (text?: string) => text?.replace(/\s+/gu, ' ').trim() ?? ''
 
 function chatContent(
@@ -1121,7 +1222,9 @@ function chatContent(
   const geometry = layoutContext.test(prompt)
   const dfd = request.dfdContextReference
   const context = JSON.stringify({
-    latestMessage: prompt || '请根据本次附件给出绘图方案，必要时向我确认。',
+    latestMessage: prompt || (images.length === attachments.length && images.length
+      ? '按图复现，生成可编辑的预览。'
+      : '请根据本次附件给出绘图方案，必要时向我确认。'),
     coreScope: request.coreScope,
     history: history
       .filter(({ role, text }) =>

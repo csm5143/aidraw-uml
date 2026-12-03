@@ -12,14 +12,18 @@ import {
 import { createPortal } from 'react-dom'
 import {
   ArrowUp,
-  ChevronDown,
+  ArrowDownToLine,
+  Ellipsis,
   FileText,
   History,
   LoaderCircle,
   PanelRight,
+  PanelTopClose,
+  PanelTopOpen,
   Paperclip,
   Plus,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react'
 import type { EditorEngine } from '../core/editor'
@@ -46,6 +50,7 @@ import { selectAiHistory } from '../generation/ai-chat-context'
 import { aiMemorySchema, explicitRuleText, filterRuleHistory, planMemoryBatch, remapMemoryScope, remapRuleScope, type AiMemoryEntry, type RuleRevision } from '../generation/ai-memory'
 import { aiFailureSchema, type AiFailure } from '../generation/ai-diagnostic'
 import { asksForCritique, selectionOf, wantsSelectionCritique, type CritiqueRecord } from '../generation/ai-critique'
+import { inspectCourseworkCoverage, previewCourseworkFill, reconcileCourseworkRequirements } from '../generation/coursework-coverage'
 import { AI_DIAGRAM_PATH, AI_PROMPT_LIMIT } from '../generation/ai-usecase'
 import {
   chatTarget,
@@ -57,10 +62,12 @@ import {
   targetChoiceIndex,
   type ChatDiagram,
 } from '../generation/ai-chat-target'
+import { asksToRedrawImage } from '../generation/image-redraw'
 import { readObjectClassReference } from '../generation/object-draft'
 import { readCommunicationSequenceReference } from '../generation/communication-draft'
 import { readCompositeComponentReference } from '../generation/composite-draft'
 import { readDfdContext, readDfdProcessContext, type DfdContext } from '../core/dfd'
+import { erMissingCardinalityWarning, inspectEr } from '../core/er'
 import { asksToSplitDrawing, describeSplit, splitErDrawing, type DiagramSplitPlan } from '../generation/diagram-split'
 import { confirmDfdFlowReview, type DfdFlowReview as ReviewDraft } from '../generation/dfd-review'
 import type { Candidate } from '../generation/compile'
@@ -331,6 +338,8 @@ export function AiDiagramDialog({
   const selection = activeSnapshot?.selection
   const activeDocument = activeSnapshot?.document
   const reviewBase = review?.mode === 'edit' ? review.base : undefined
+  const coverage = useMemo(() => review?.mode === 'generate' && review.coverageRequirements
+    ? inspectCourseworkCoverage(review.candidate.document, review.coverageRequirements) : [], [review])
   const stalePreview = useMemo(() =>
     activeDocument && reviewBase?.id === activeDocument.id
       ? localEditBaseError(activeDocument, reviewBase)
@@ -409,6 +418,7 @@ export function AiDiagramDialog({
     setPreviewOpen(false)
     setPreviewError('')
     setError('')
+    field.current?.focus()
   }
 
   const move = (x: number, y: number) => {
@@ -959,11 +969,14 @@ export function AiDiagramDialog({
       splitSource = failedTurn.splitSource
       chosen = failedTurn.chosen
     }
-    const entered = prompt.trim()
+    const imageOnly = !review && attachments.length > 0 && attachments.every(({ type }) => type === 'image')
+    const entered = prompt.trim() || (imageOnly ? '按图复现，请生成可编辑预览。' : '')
     const index = !chosen && !splitSource && targetChoices ? targetChoiceIndex(entered) : undefined
     const ordinal = index !== undefined ? targetChoices?.diagrams[index] : undefined
     if (ordinal) chosen = ordinal
     const description = splitSource?.prompt ?? (chosen && targetChoices ? targetChoices.prompt : entered)
+    const imageRedraw = !chosen && !splitSource && asksToRedrawImage(description) &&
+      [...references, ...attachments].some(({ type }) => type === 'image')
     const coreScope = /(?:^|\n)本轮只画的核心范围[：:]\s*([^\r\n]+)$/u.exec(description)?.[1]?.trim()
     if (
       (!description && !attachments.length) ||
@@ -1054,7 +1067,7 @@ export function AiDiagramDialog({
       else await supplyCollectionTask(supplement.index, supplement.answer, description)
       return
     }
-    if (wantsCollection(description) || turns.at(-1)?.collectionQuestion) {
+    if (!imageRedraw && (wantsCollection(description) || turns.at(-1)?.collectionQuestion)) {
       if (!writable) {
         setError('请在可保存的工作台窗口生成整套图。')
         return
@@ -1070,7 +1083,7 @@ export function AiDiagramDialog({
       await planCollection(description, !!turns.at(-1)?.splitPlanning)
       return
     }
-    let intent = chosen || splitSource ? undefined : crossDiagramIntent(description)
+    let intent = chosen || splitSource || imageRedraw ? undefined : crossDiagramIntent(description)
     const collectionSelected = collectionBatch?.tasks.some(
       (task) => task.diagramId && task.diagramId === currentDocument?.id,
     )
@@ -1085,7 +1098,7 @@ export function AiDiagramDialog({
           !collectionBatch.tasks.some((task) => task.diagramId)))
     const namedLibraryCharts = documents.filter(({ title }) => title.length >= 2 && description.includes(title))
     const known = [...new Map([...(activeChart ? [activeChart] : []), ...chatDiagrams, ...namedLibraryCharts].map((item) => [item.id, item])).values()]
-    let targeted = splitSource ? { action: 'new' as const } :
+    let targeted = splitSource || imageRedraw ? { action: 'new' as const } :
       chosen ? { action: 'target' as const, diagram: chosen } : chatTarget(description, known, activeChart)
     let routedCharts = namedLibraryCharts.length >= 2 ? namedLibraryCharts : chatDiagrams
     let routedCritique = false
@@ -1234,7 +1247,7 @@ export function AiDiagramDialog({
                 turn.role === 'user' && turn.scopeId === previousTurn.scopeId && referenceFor(turn.text),
             )?.text
           : undefined
-      const referenceRequest = newDrawing && !splitSource
+      const referenceRequest = newDrawing && !splitSource && !imageRedraw
         ? (referenceFor(description) ?? (referencePrompt && referenceFor(referencePrompt)))
         : undefined
       let objectClassReference: AiChatRequest['objectClassReference']
@@ -1442,7 +1455,7 @@ export function AiDiagramDialog({
         message = answer.message
       } else if (answer.action === 'dfdReview') {
         if (review) throw Error('请先完成当前图纸预览。')
-        nextDfdReview = { turnId: responseId, draft: answer.review }
+        nextDfdReview = { turnId: responseId, draft: answer.review, coverageRequirements: answer.coverageRequirements }
         if (!brief && description.length >= 40) nextBrief = description
         setDfdReviewError('')
         message = '请核对端点、方向和数据名称，确认后即可生成图纸预览。'
@@ -1464,6 +1477,8 @@ export function AiDiagramDialog({
             turnId: responseId,
             candidate: { document: patch.document, warnings: patch.warnings },
             coverageWarnings: answer.coverageWarnings,
+            coverageRequirements: reconcileCourseworkRequirements(draftPreview.coverageRequirements ?? [], answer.coverageRequirements ?? [], description, canvas.document, patch.document),
+            fillChanges: undefined,
           }
           message = localChangeSummary(
             patch.changes.length ? '已更新绘图预览。' : '这次没有改动画布。',
@@ -1505,7 +1520,9 @@ export function AiDiagramDialog({
           mode: 'generate',
           kind: answer.diagramType,
           candidate,
+          referenceWarnings: answer.referenceWarnings,
           coverageWarnings: answer.coverageWarnings,
+          coverageRequirements: answer.coverageRequirements,
         }
         responseScope = candidate.document.id
         if (newDrawing && scopeId) {
@@ -1522,8 +1539,9 @@ export function AiDiagramDialog({
         }
         nextPreviewTurnId = responseId
         message = '已生成' + diagramDefinitions[answer.diagramType].name + '预览。'
-        if (answer.coverageWarnings?.length)
-          message += `有 ${answer.coverageWarnings.length} 项题面要求待核对。`
+        if (answer.referenceWarnings?.length) message += `有 ${answer.referenceWarnings.length} 项需要对照原图核对。`
+        const waiting = (answer.coverageWarnings?.length ?? 0) + inspectCourseworkCoverage(candidate.document, answer.coverageRequirements ?? []).length
+        if (waiting) message += `有 ${waiting} 项题面要求待核对。`
       } else {
         if (answer.action === 'planCollection') throw Error('整套绘图需要从当前对话发起。')
         message = answer.message
@@ -1601,7 +1619,7 @@ export function AiDiagramDialog({
         ...conversation,
         dfdReview: undefined,
         previewTurnId: candidate ? id : undefined,
-        preview: candidate ? { mode: 'generate', turnId: id, kind: 'dfd', candidate } : undefined,
+        preview: candidate ? { mode: 'generate', turnId: id, kind: 'dfd', candidate, coverageRequirements: dfdReview.coverageRequirements } : undefined,
         turns: [
           ...turns.map((turn) => ({
             ...turn,
@@ -1652,7 +1670,7 @@ export function AiDiagramDialog({
             id: turnId.current++,
             role: 'assistant',
             scopeId: diagramId,
-            text: review.mode === 'edit' ? '已应用修改。' : '已保存为新图。',
+            text: review.mode === 'edit' ? '已应用修改。' : '已保存到画布。',
           },
         ],
       })
@@ -1933,6 +1951,26 @@ export function AiDiagramDialog({
     }
   }
 
+  function fillCoverage(index: number) {
+    if (review?.mode !== 'generate' || !review.coverageRequirements || !writable || pending.current || savePending.current || createdId) return
+    try {
+      setError('')
+      const patch = previewCourseworkFill(review.candidate.document, review.coverageRequirements, index)
+      const unresolvedCardinality = inspectEr(patch.document).some(({ code }) => code === 'er.unspecified-cardinality')
+      const warnings = review.candidate.warnings.filter((warning) => warning !== erMissingCardinalityWarning || unresolvedCardinality)
+      const id = turnId.current++
+      recordConversation({ ...conversation, previewTurnId: id, preview: {
+        ...review, turnId: id, candidate: { document: patch.document, warnings: [...new Set([...warnings, ...patch.warnings])] },
+        fillChanges: patch.changes,
+      }, turns: [...turns, { id, role: 'assistant', scopeId: patch.document.id,
+        text: localChangeSummary('已补齐这项题面要求，请核对预览。', patch) }] })
+      setPreviewError('')
+      setPreviewOpen(true)
+    } catch (error) {
+      setError(collectionMessage(error))
+    }
+  }
+
   const showConversation = (chat: AiConversation) => {
     restoreConversation(chat)
     setPrompt('')
@@ -2010,37 +2048,72 @@ export function AiDiagramDialog({
       </button>
     </>
   )
+  const reviewTitle = review?.mode === 'edit' ? review.base.title : review?.candidate.document.title
   const reviewCard = review && (
-    <div className="ai-review">
-      {review.mode === 'edit' && (
-        <span className="ai-review-target" title={review.base.title}>
-          修改 {review.base.title}
-        </span>
-      )}
-      {stalePreview && <p className="generation-error" role="status">{stalePreview}</p>}
-      <button
-        type="button"
-        className="button ai-preview-toggle"
-        aria-expanded={previewOpen}
-        aria-controls="ai-review-details"
-        onClick={() => {
-          if (!previewOpen) setPreviewError('')
-          setPreviewOpen(!previewOpen)
-        }}
-      >
-        {previewOpen ? '收起预览' : '查看预览'}
-        <ChevronDown size={14} aria-hidden="true" />
-      </button>
+    <div className="ai-review ai-preview-card">
+      <header className="ai-preview-heading">
+        <button
+          type="button"
+          className="ai-preview-toggle"
+          aria-label={`${previewOpen ? '收起' : '展开'}图纸预览 · ${reviewTitle}`}
+          aria-expanded={previewOpen}
+          aria-controls="ai-review-details"
+          onClick={() => {
+            if (!previewOpen) setPreviewError('')
+            setPreviewOpen(!previewOpen)
+          }}
+        >
+          <span className="ai-preview-name">
+            <strong title={reviewTitle}>{reviewTitle}</strong>
+            <small>{diagramDefinitions[review.candidate.document.diagramType].name} · {createdId ? '已保存' : review.mode === 'edit' ? '待应用' : '未保存'}</small>
+          </span>
+          {previewOpen ? <PanelTopClose size={18} aria-hidden="true" /> : <PanelTopOpen size={18} aria-hidden="true" />}
+        </button>
+        {!createdId && (
+          <details
+            key={review.turnId}
+            className="ai-preview-more"
+            onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape' || !event.currentTarget.open) return
+              event.preventDefault()
+              event.stopPropagation()
+              event.currentTarget.open = false
+              event.currentTarget.querySelector('summary')?.focus()
+            }}
+          >
+            <summary aria-label="更多预览操作" title="更多预览操作"><Ellipsis size={18} aria-hidden="true" /></summary>
+            <div className="ai-preview-menu">
+              <button type="button" className="button danger quiet" disabled={requesting || saving} onClick={discardReview}>
+                <Trash2 size={15} aria-hidden="true" /> {review.mode === 'edit' ? '取消本次修改' : '丢弃草稿'}
+              </button>
+            </div>
+          </details>
+        )}
+      </header>
+      {stalePreview && <p className="generation-error ai-preview-status" role="status">{stalePreview}</p>}
       <div id="ai-review-details" className="ai-review-details" hidden={!previewOpen}>
         {previewOpen && (
           <>
             {!createdId && (
               <>
-                {review.mode === 'generate' && !!review.coverageWarnings?.length && (
+                {review.mode === 'generate' && !!review.referenceWarnings?.length && (
                   <details className="ai-warnings" open>
-                    <summary>题面覆盖 · {review.coverageWarnings.length} 项待核对</summary>
+                    <summary>参考图 · {review.referenceWarnings.length} 项待核对</summary>
+                    <ul>{review.referenceWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+                  </details>
+                )}
+                {review.mode === 'generate' && (coverage.length > 0 || !!review.coverageWarnings?.length) && (
+                  <details className="ai-warnings" open>
+                    <summary>题面覆盖 · {coverage.length + (review.coverageWarnings?.length ?? 0)} 项待核对</summary>
                     <ul>
-                      {review.coverageWarnings.map((warning) => (
+                      {coverage.map(({ index, message, operations }) => <li key={index}>{message}
+                        {operations && <div className="ai-critique-actions"><button type="button" className="button"
+                          disabled={!writable || requesting || saving} onClick={() => fillCoverage(index)}>补齐到预览</button></div>}
+                      </li>)}
+                      {review.coverageWarnings?.map((warning) => (
                         <li key={warning}>{warning}</li>
                       ))}
                     </ul>
@@ -2051,10 +2124,10 @@ export function AiDiagramDialog({
                   onError={setPreviewError}
                   focusIds={critiqueFocus?.id === review.candidate.document.id ? critiqueFocus.cells : undefined}
                   checkRoutes
+                  inCard
                   highlightIds={
-                    review.mode === 'edit'
-                      ? review.candidate.changes.filter((c) => c.action !== '删除').map((c) => c.id)
-                      : undefined
+                    (review.mode === 'edit' ? review.candidate.changes : review.fillChanges)
+                      ?.filter((c) => c.action !== '删除').map((c) => c.id)
                   }
                 />
                 {!!review.candidate.warnings.length && (
@@ -2067,9 +2140,9 @@ export function AiDiagramDialog({
                     </ul>
                   </details>
                 )}
-                {review.mode === 'edit' && (
+                {(review.mode === 'edit' || review.fillChanges?.length) && (
                   <ul className="ai-change-list" aria-label="修改内容">
-                    {review.candidate.changes.map((change) => (
+                    {(review.mode === 'edit' ? review.candidate.changes : review.fillChanges)?.map((change) => (
                       <li key={change.action + change.id}>
                         {change.action}
                         {change.kind} · {change.label}
@@ -2079,31 +2152,22 @@ export function AiDiagramDialog({
                 )}
               </>
             )}
-            <div className="ai-actions">
+            <div className="ai-actions ai-preview-actions">
               {!writable && <p className="generation-error">此窗口暂时无法保存图纸。</p>}
-              {!createdId && (
-                <button
-                  className="button"
-                  type="button"
-                  disabled={requesting || saving}
-                  onClick={discardReview}
-                >
-                  放弃预览
-                </button>
-              )}
               <button
                 className="button primary"
                 type="button"
                 disabled={requesting || saving || !!previewError || !!stalePreview || !writable}
                 onClick={() => void save()}
               >
+                {review.mode === 'generate' && !createdId && !saving && <ArrowDownToLine size={16} aria-hidden="true" />}
                 {saving
                   ? '正在保存…'
                   : createdId
                     ? '打开已保存图纸'
                     : review.mode === 'edit'
                       ? '应用修改'
-                      : '保存为新图'}
+                      : '保存到画布'}
               </button>
             </div>
           </>
@@ -2226,13 +2290,22 @@ export function AiDiagramDialog({
               busy={chatBusy}
               error={historyError}
               searchRef={historySearch}
+              currentRules={ruleRows.length > 0 || conversation.memoryNeedsRefresh ? (
+                <AiRulesPanel
+                  key={conversation.id}
+                  rows={ruleRows}
+                  needsRefresh={!!conversation.memoryNeedsRefresh}
+                  disabled={!writable || chatBusy}
+                  onChange={reviseRule}
+                />
+              ) : undefined}
               onBack={() => setHistoryOpen(false)}
               onSelect={(id) => void selectConversation(id)}
             />
           )}
         </section>
         <div className="ai-chat-content" inert={historyOpen}>
-          {!!(references.length || brief || rules.length || chatDiagrams.length) && (
+          {!!(references.length || brief || chatDiagrams.length) && (
             <details className="ai-coursework">
               <summary>
                 本轮课设 {chatDiagrams.length > 0 && <span>· {chatDiagrams.length} 张图</span>}
@@ -2269,8 +2342,6 @@ export function AiDiagramDialog({
               </div>
             </details>
           )}
-          <AiRulesPanel key={conversation.id} rows={ruleRows} needsRefresh={!!conversation.memoryNeedsRefresh}
-            disabled={!writable || requesting || saving} onChange={reviseRule} />
           <div
             ref={transcript}
             className="ai-thread"
@@ -2285,20 +2356,22 @@ export function AiDiagramDialog({
               <div className="ai-message" data-ai-turn={turn.id} key={turn.id}>
                 {!turn.crossResult && turn.id !== collectionBatch?.turnId && (
                   <div className={`ai-turn is-${turn.role}`}>
-                    {!!turn.files?.length && (
-                      <ul className="ai-turn-files" aria-label="附件">
-                        {turn.files.map((name, index) => (
-                          <li key={index}>
-                            <Paperclip size={12} /> {name}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    {turn.text &&
-                      (turn.role === 'assistant' ? <AssistantText text={turn.text} /> : <p>{turn.text}</p>)}
-                    {turn.id === previewTurnId && !review && (
-                      <p className="ai-preview-unavailable">未保存的预览已关闭，可在对话中重新生成。</p>
-                    )}
+                    <div className="ai-turn-content">
+                      {!!turn.files?.length && (
+                        <ul className="ai-turn-files" aria-label="附件">
+                          {turn.files.map((name, index) => (
+                            <li key={index}>
+                              <Paperclip size={12} aria-hidden="true" /> {name}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {turn.text &&
+                        (turn.role === 'assistant' ? <AssistantText text={turn.text} /> : <p>{turn.text}</p>)}
+                      {turn.id === previewTurnId && !review && (
+                        <p className="ai-preview-unavailable">未保存的预览已关闭，可在对话中重新生成。</p>
+                      )}
+                    </div>
                   </div>
                 )}
                 {turn.id === review?.turnId && reviewCard}
@@ -2426,12 +2499,6 @@ export function AiDiagramDialog({
             onSubmit={(event) => void submit(event)}
             aria-busy={requesting || reading || historyLoading}
           >
-            {(review?.candidate.document ?? currentDocument) && (
-              <p className="ai-chat-target">
-                当前 · {review?.candidate.document.title ?? currentDocument?.title}{review ? '（预览）' : ''}
-                {!!selection?.length && !review && ` · 已选 ${selection.length} 项`}
-              </p>
-            )}
             {supplying && (
               <div className="ai-supplement-context">
                 <span title={supplying.title}>补充 · {supplying.title}</span>
@@ -2487,7 +2554,7 @@ export function AiDiagramDialog({
               ref={field}
               id="ai-diagram-prompt"
               aria-label="描述要画或修改的内容"
-              rows={2}
+              rows={3}
               maxLength={AI_PROMPT_LIMIT}
               value={prompt}
               readOnly={historyLoading || requesting || saving || !!createdId || !!dfdReview}
@@ -2506,9 +2573,6 @@ export function AiDiagramDialog({
               }}
             />
             <div className="ai-chat-tools">
-              {!!selection?.length && (
-                <span className="ai-selection-context">已选 {selection.length} 项</span>
-              )}
               <input
                 ref={filePicker}
                 hidden
@@ -2522,15 +2586,17 @@ export function AiDiagramDialog({
                 }}
               />
               <button
-                className="tool"
+                className="tool ai-attach"
                 type="button"
                 aria-label="添加图片或文件"
-                title="添加图片或文件，也可拖入聊天栏"
                 disabled={chatBusy || !!createdId || !!dfdReview || attachments.length >= AI_ATTACHMENT_COUNT}
                 onClick={() => filePicker.current?.click()}
               >
-                <Paperclip size={17} />
+                <Paperclip size={16} aria-hidden="true" />
               </button>
+              {!!selection?.length && !review && (
+                <span className="ai-selection-context">已选 {selection.length} 项</span>
+              )}
               {reading && (
                 <span className="ai-reading" role="status">
                   读取附件…
@@ -2540,10 +2606,9 @@ export function AiDiagramDialog({
                 className="tool ai-send"
                 type="submit"
                 aria-label="发送"
-                title={sendShortcut === 'enter' ? '发送（Enter）' : '发送（Ctrl / ⌘ + Enter）'}
                 disabled={(!prompt.trim() && !attachments.length) || chatBusy || !!createdId || !!dfdReview}
               >
-                <ArrowUp size={17} />
+                <ArrowUp size={17} aria-hidden="true" />
               </button>
             </div>
           </form>

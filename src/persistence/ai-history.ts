@@ -14,9 +14,10 @@ import type { DiagramSplitPlan } from '../generation/diagram-split'
 import type { RuleRevision } from '../generation/ai-memory'
 import type { DfdContext } from '../core/dfd'
 import type { ChatDiagram } from '../generation/ai-chat-target'
+import type { CourseworkRequirements } from '../generation/coursework-coverage'
 
 export type AiSinglePreview = { turnId: number } & (
-  | { mode: 'generate'; candidate: Candidate; kind: AiDiagramKind; coverageWarnings?: string[] }
+  | { mode: 'generate'; candidate: Candidate; kind: AiDiagramKind; referenceWarnings?: string[]; coverageWarnings?: string[]; coverageRequirements?: CourseworkRequirements; fillChanges?: LocalCandidate['changes'] }
   | { mode: 'edit'; candidate: LocalCandidate; base: Diagram }
 )
 
@@ -71,7 +72,7 @@ export type AiConversation = {
   preview?: AiSinglePreview
   crossPreview?: AiCrossPreview
   collectionBatch?: AiCollectionBatch
-  dfdReview?: { turnId: number; draft: DfdFlowReview }
+  dfdReview?: { turnId: number; draft: DfdFlowReview; coverageRequirements?: CourseworkRequirements }
   memory?: AiMemory
   retryMemoryAfter?: number
   ruleRevisions?: RuleRevision[]

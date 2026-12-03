@@ -2,6 +2,8 @@ import type { DiagramType } from '../core/model'
 import { explicitlyWantsDfdReview } from './dfd-review'
 import { erDiagramPattern, erImageRedraw } from '../core/er'
 import { dfdDiagramPattern, requestedDfdLevel } from '../core/dfd'
+import { functionTreeNames } from './function-tree'
+import { architectureNames } from './architecture'
 
 const kinds = {
   用例图: 'usecase',
@@ -135,7 +137,7 @@ export function chatTarget(prompt: string, diagrams: ChatDiagram[], active?: Cha
   let matches = candidates.filter(
     (d) => quoted.includes(d.title) || (scope !== head && scope.endsWith(d.title)),
   )
-  if (!matches.length && scope !== head && quoted.some((title) => !Object.hasOwn(kinds, title) && !erDiagramPattern.test(title) && !dfdDiagramPattern.test(title)))
+  if (!matches.length && scope !== head && quoted.some((title) => !Object.hasOwn(kinds, title) && !erDiagramPattern.test(title) && !dfdDiagramPattern.test(title) && ![...functionTreeNames, ...architectureNames].some((name) => name === title)))
     return { action: 'missing' as const }
   if (!matches.length) {
     const names = new Set<DiagramType>(
@@ -145,6 +147,8 @@ export function chatTarget(prompt: string, diagrams: ChatDiagram[], active?: Cha
     )
     if (erDiagramPattern.test(scope)) names.add('er')
     if (dfdDiagramPattern.test(scope)) names.add('dfd')
+    if (functionTreeNames.some((name) => scope.includes(name))) names.add('functionTree')
+    if (architectureNames.some((name) => scope.includes(name))) names.add('architecture')
     if (names.size > 1)
       return { action: 'choose' as const, diagrams: candidates.filter((d) => names.has(d.kind)) }
     matches = candidates.filter((d) => names.has(d.kind))

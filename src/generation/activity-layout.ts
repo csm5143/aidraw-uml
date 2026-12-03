@@ -1,5 +1,5 @@
 import { attachmentPoint, presetAnchor } from '../core/geometry'
-import { worldPosition, type Anchor, type Diagram, type DiagramEdge, type Point } from '../core/model'
+import { worldPosition, type Anchor, type Diagram, type DiagramEdge, type DiagramNode, type Point } from '../core/model'
 import { SWIMLANE } from '../core/swimlanes'
 import { wrapLabel } from '../core/text'
 import { edgeCaption } from '../core/uml'
@@ -78,6 +78,38 @@ function parallelLength(a: Point, b: Point, c: Point, d: Point, gap: number) {
           Math.max(Math.min(a[axis], b[axis]), Math.min(c[axis], d[axis])),
       )
     : 0
+}
+
+export function laneBorderSegments(groups: DiagramNode[]) {
+  return groups.flatMap((group) => {
+    let x = group.x
+    const columns = [x, ...(group.lanes ?? []).map(({ width }) => (x += width))]
+    return columns.map(
+      (column) =>
+        [
+          { x: column, y: group.y + SWIMLANE.header },
+          { x: column, y: group.y + group.height },
+        ] as const,
+    )
+  })
+}
+
+export function laneBorderCrowding(path: Point[], borders: ReturnType<typeof laneBorderSegments>) {
+  return segments(path).reduce(
+    (total, [a, b]) =>
+      total + borders.reduce((sum, [c, d]) => sum + parallelLength(a, b, c, d, routeSpacing - 0.001), 0),
+    0,
+  )
+}
+
+export function activityLaneHeaders(nodes: DiagramNode[]) {
+  return nodes
+    .filter((node) => node.lanes)
+    .map(({ x, y, width }) => ({ x, y, width, height: SWIMLANE.header }))
+}
+
+export function activityRouteHitsHeader(path: Point[], headers: Box[]) {
+  return segments(path).some(([a, b]) => headers.some((header) => hits(a, b, header, 2)))
 }
 
 export function routeActivity(doc: Diagram, branchSides: Map<string, Side>, selected?: ReadonlySet<string>) {
@@ -168,6 +200,8 @@ function routeInOrder(
   const boxes = new Map(figures.map((n) => [n.id, { ...n, ...worldPosition(n, doc.nodes) }]))
   const all = [...boxes.values()]
   const group = doc.nodes.find((n) => n.kind === 'swimlaneGroup')
+  const editedLaneBorders = selected ? laneBorderSegments(doc.nodes.filter((n) => n.lanes)) : []
+  const editedHeaders = selected ? activityLaneHeaders(doc.nodes) : []
   const minX = Math.min(...figures.map((n) => boxes.get(n.id)!.x))
   const maxX = Math.max(...figures.map((n) => boxes.get(n.id)!.x + n.width))
   const previous = selected
@@ -176,7 +210,7 @@ function routeInOrder(
   const paths = new Map<string, Point[]>()
   const edges = doc.edges.map((edge) => ({ ...edge }))
   const arrivals = new Map<string, number>()
-  if (allowExtraPorts) {
+  if (allowExtraPorts || selected) {
     for (const { target } of edges) arrivals.set(target, (arrivals.get(target) ?? 0) + 1)
   }
   const usedSides = new Map<string, Set<Side>>()
@@ -209,8 +243,9 @@ function routeInOrder(
     crossings = 0
 
   const clearLaneBorder = (x: number) => {
-    const border = laneBorders.find((line) => Math.abs(line - x) < laneClearance)
-    return border === undefined ? [x] : [border - laneClearance, border + laneClearance]
+    const clearance = selected ? routeSpacing : laneClearance
+    const border = laneBorders.find((line) => Math.abs(line - x) < clearance)
+    return border === undefined ? [x] : [border - clearance, border + clearance]
   }
 
   for (const index of order) {
@@ -245,7 +280,8 @@ function routeInOrder(
       }
     }
     // Keep the bottom for the continuation. Dense merges can use the sloped edges as well.
-    const expanded = b.kind === 'merge' && (arrivals.get(b.id) ?? 0) > 3
+    const editedReturn = !!selected && b.kind === 'merge' && !down && (arrivals.get(b.id) ?? 0) >= 3
+    const expanded = b.kind === 'merge' && ((allowExtraPorts && (arrivals.get(b.id) ?? 0) > 3) || editedReturn)
     const targets = expanded ? [...ports, ...extraMergePorts] : ports
     let best: { path: Point[]; score: number; source: Port; target: Port } | undefined
     for (const source of ports)
@@ -265,12 +301,19 @@ function routeInOrder(
           ...channels.map((y) => [from, { x: from.x, y }, { x: to.x, y }, to]),
           ...trunks.map((x) => [from, { x, y: from.y }, { x, y: to.y }, to]),
         ]
+        if (editedReturn && group && (t === 'left' || t === 'right')) {
+          // Approach a shared merge above or below its existing return channel.
+          const x = t === 'left' ? group.x - routeSpacing : group.x + group.width + routeSpacing
+          for (const y of [to.y - 2 * routeSpacing, to.y + 2 * routeSpacing])
+            trials.push([from, { x, y: from.y }, { x, y }, { x: to.x, y }, to])
+        }
         for (const middle of trials) {
           if (segments(compact(middle)).some(([p, q]) => all.some((n) => hits(p, q, n)))) continue
           const path = compact([sp, ...middle, tp])
           // A zero-length middle or a shortcut must not retrace the terminal stub.
           if (
             path.length < 2 ||
+            (editedHeaders.length > 0 && activityRouteHitsHeader(path, editedHeaders)) ||
             segments(path).some(
               ([p, q]) => (p.x !== q.x && p.y !== q.y) || obstacles.some((n) => hits(p, q, n)),
             )
@@ -315,6 +358,7 @@ function routeInOrder(
             (usedSides.get(a.id)?.has(s) ? (a.kind === 'decision' ? 1400 : 210) : 0) +
             (usedSides.get(b.id)?.has(t) ? (b.kind === 'decision' ? 1400 : 210) : 0) +
             interference +
+            (editedLaneBorders.length ? 8 * laneBorderCrowding(path, editedLaneBorders) : 0) +
             (group ? path.filter((p) => p.x < group.x || p.x > group.x + group.width).length * 65 : 0)
           if (!best || score < best.score) best = { path, score, source, target }
         }

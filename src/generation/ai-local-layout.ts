@@ -2,9 +2,11 @@ import { z } from 'zod'
 import { alignmentModes, alignNodes } from '../core/alignment'
 import { insertSequenceGap, SEQUENCE } from '../core/constraints'
 import { clone, translateInternalPaths, worldPosition, type Diagram, type DiagramNode } from '../core/model'
-import { isContainer } from '../core/swimlanes'
+import { fitsLane, isContainer, laneBounds, SWIMLANE } from '../core/swimlanes'
 import { edgeCaption } from '../core/uml'
 import { rerouteMovedNestedLinks } from '../core/nested-routing'
+import { routeSpacing } from '../core/route-spacing'
+import { activityDecisionSize } from '../core/text'
 
 const id = z.string().min(1).max(100)
 const nodeIds = z.array(id).min(1).max(40)
@@ -31,6 +33,153 @@ export const layoutOperations = [align, move, label, gap] as const
 type LayoutOperation = z.infer<(typeof layoutOperations)[number]>
 
 const isOutline = (n: DiagramNode) => isContainer(n) || n.kind === 'groupFrame' || n.kind === 'fragment'
+
+export function placeInsertedLaneSteps(
+  before: Diagram,
+  doc: Diagram,
+  positioned: ReadonlySet<string>,
+  assignedLanes: ReadonlySet<string>,
+) {
+  const existing = new Set(before.nodes.map(({ id }) => id))
+  const flows = doc.edges.filter(({ kind }) => kind === 'controlFlow')
+  for (const node of doc.nodes) {
+    if (
+      (node.kind !== 'action' && node.kind !== 'decision') ||
+      existing.has(node.id) ||
+      positioned.has(node.id)
+    )
+      continue
+    const incoming = flows.filter(({ target }) => target === node.id)
+    const outgoing = flows.filter(({ source }) => source === node.id)
+    if (incoming.length !== 1 || (node.kind === 'action' && outgoing.length !== 1)) continue
+    const [{ source }] = incoming
+    const replaced = before.edges.filter(
+      (edge) =>
+        edge.kind === 'controlFlow' &&
+        edge.source === source &&
+        outgoing.some(({ target }) => target === edge.target) &&
+        !flows.some((flow) => flow.source === source && flow.target === edge.target),
+    )
+    if (replaced.length !== 1) continue
+    const [{ target }] = replaced
+    const a = doc.nodes.find(({ id }) => id === source),
+      b = doc.nodes.find(({ id }) => id === target)
+    const group = doc.nodes.find(({ id, lanes }) => id === a?.parentId && lanes)
+    if (!group || !a || !b || b.parentId !== group.id) continue
+    const sameLane = a.laneId && a.laneId === b.laneId ? a.laneId : undefined
+    const referencedLane = node.parentId === group.id ? node.laneId : undefined
+    // An addNode reference locates the edit. Only moveToLane explicitly assigns ownership.
+    const laneId = assignedLanes.has(node.id)
+      ? referencedLane
+      : node.kind === 'decision'
+        ? (sameLane ?? referencedLane ?? a.laneId)
+        : (referencedLane ?? sameLane)
+    if (!laneId) continue
+    const lane = laneBounds(group, laneId)
+    const step = { ...node, parentId: group.id, laneId }
+    if (step.kind === 'decision')
+      Object.assign(step, activityDecisionSize(step, lane.width - 2 * SWIMLANE.padding))
+    if (
+      node.kind === 'decision' &&
+      a.laneId === laneId &&
+      b.laneId === laneId &&
+      (b.kind === 'activityFinal' || b.kind === 'flowFinal') &&
+      flows.filter((edge) => edge.target === b.id).length === 1 &&
+      !positioned.has(b.id) &&
+      !positioned.has(group.id) &&
+      !b.locked &&
+      !group.locked
+    ) {
+      const x = a.x + (a.width - step.width) / 2
+      const y = a.y + a.height + 2 * routeSpacing
+      const endY = Math.max(b.y, y + step.height + 2 * routeSpacing)
+      const height = Math.max(
+        group.height,
+        endY + b.height + Math.max(SWIMLANE.padding, group.height - b.y - b.height),
+      )
+      const nextGroup = { ...group, height }
+      const neighbors = doc.nodes.filter(
+        (other) => other !== node && other !== b && other.parentId === group.id,
+      )
+      const candidate = { ...step, x, y }
+      const end = { ...b, y: endY }
+      const growsIntoNeighbor =
+        height > group.height &&
+        doc.nodes.some(
+          (other) =>
+            !other.parentId &&
+            other !== group &&
+            other.x < group.x + group.width &&
+            other.x + other.width > group.x &&
+            other.y < group.y + height &&
+            other.y + other.height > group.y + group.height,
+        )
+      if (
+        !growsIntoNeighbor &&
+        fitsLane(step, nextGroup, laneId, candidate) &&
+        fitsLane(b, nextGroup, laneId, end) &&
+        neighbors.every((other) => !overlap(doc, other, candidate) && !overlap(doc, other, end))
+      ) {
+        Object.assign(node, candidate)
+        b.y = endY
+        group.height = height
+        continue
+      }
+    }
+    const sameAsSource = a.laneId === laneId,
+      sameAsTarget = b.laneId === laneId
+    const centerY = (step: DiagramNode) => step.y + step.height / 2
+    const left = lane.x + SWIMLANE.padding
+    const right = lane.x + lane.width - SWIMLANE.padding - step.width
+    const aligned = sameAsTarget ? b : sameAsSource ? a : undefined
+    const x = Math.max(
+      left,
+      Math.min(
+        right,
+        aligned ? aligned.x + (aligned.width - step.width) / 2 : lane.x + (lane.width - step.width) / 2,
+      ),
+    )
+    const down = centerY(a) <= centerY(b)
+    const [upper, lower] = down ? [a, b] : [b, a]
+    const minY =
+      upper.laneId === laneId ? upper.y + upper.height + routeSpacing : centerY(upper) - step.height / 2
+    const maxY =
+      lower.laneId === laneId ? lower.y - routeSpacing - step.height : centerY(lower) - step.height / 2
+    const preferred =
+      (sameAsSource === sameAsTarget ? (centerY(a) + centerY(b)) / 2 : centerY(sameAsTarget ? a : b)) -
+      step.height / 2
+    const clamp = (y: number) => Math.max(minY, Math.min(maxY, y))
+    const obstacles = doc.nodes.filter(
+      (other) =>
+        other !== node &&
+        other.parentId === group.id &&
+        x < other.x + other.width + routeSpacing &&
+        x + step.width + routeSpacing > other.x,
+    )
+    const rows = [
+      clamp(preferred),
+      minY,
+      maxY,
+      ...obstacles.flatMap((other) => [
+        other.y - step.height - routeSpacing,
+        other.y + other.height + routeSpacing,
+      ]),
+    ]
+    const y = rows
+      .sort((p, q) => Math.abs(p - preferred) - Math.abs(q - preferred))
+      .find(
+        (row) =>
+          row >= minY &&
+          row <= maxY &&
+          fitsLane(step, group, laneId, { x, y: row }) &&
+          obstacles.every(
+            (other) =>
+              row >= other.y + other.height + routeSpacing || row + step.height + routeSpacing <= other.y,
+          ),
+      )
+    if (y !== undefined) Object.assign(node, step, { x, y })
+  }
+}
 
 function box(doc: Diagram, n: DiagramNode) {
   const { x, y } = worldPosition(n, doc.nodes)

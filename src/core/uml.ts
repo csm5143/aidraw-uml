@@ -65,6 +65,8 @@ const umlDefinitions: Record<UmlDiagramType, { name: string; nodes: NodeKind[]; 
     profile: { name: '轮廓图', nodes: [...profileKinds], relations: ['profileExtension'] },
     er: { name: 'E-R 图', nodes: [...erKinds], relations: [...erRelations] },
     dfd: { name: '数据流图', nodes: [...dfdKinds], relations: ['dfdFlow'] },
+    functionTree: { name: '功能结构图', nodes: ['functionRoot', 'functionModule'], relations: ['freeLine'] },
+    architecture: { name: '系统架构图', nodes: ['architectureLayer', 'architectureBox'], relations: ['freeLine'] },
   }
 export const umlDiagramTypes = Object.keys(umlDefinitions) as UmlDiagramType[]
 export const annotationKinds: NodeKind[] = ['text', 'textbox']
@@ -166,6 +168,7 @@ export function canConnect(
     !diagramDefinitions[type].nodes.includes(b)
   )
     return false
+  if (type === 'architecture' || type === 'functionTree') return !self
   if (type === 'usecase')
     return (
       !self &&
@@ -253,6 +256,8 @@ export function validateUmlDocument(doc: Diagram) {
       n.kind === 'profileMetaclass' ||
       n.stereotype ||
       n.kind === 'erTable' ||
+      n.kind === 'architectureLayer' ||
+      n.kind === 'architectureBox' ||
       isDeploymentKind(n.kind)
     ) {
       const size = contentSize(n)
@@ -276,6 +281,7 @@ export function validateUmlDocument(doc: Diagram) {
       doc.diagramType !== 'component' &&
       doc.diagramType !== 'composite' &&
       doc.diagramType !== 'profile' &&
+      doc.diagramType !== 'architecture' &&
       doc.diagramType !== 'deployment' &&
       doc.diagramType !== 'package' &&
       doc.diagramType !== 'free' &&

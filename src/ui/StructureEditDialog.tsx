@@ -323,7 +323,7 @@ export function StructureEditDialog({
           <fieldset className="structure-form" disabled={stale || working || !!createdId}>
             <div className="structure-context">
               <strong>{edit.base.title}</strong>
-              <span>系统：{edit.base.nodes.find((n) => n.id === edit.boundaryId)?.label || '未命名'}</span>
+              <span>系统：{edit.base.nodes.find((n) => n.id === edit.boundaryId)?.label || edit.base.title}</span>
             </div>
             {(['actors', 'usecases'] as const).map((kind) => (
               <section key={kind}>

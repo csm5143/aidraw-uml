@@ -1,4 +1,4 @@
-import { useState, type Ref } from 'react'
+import { useState, type ReactNode, type Ref } from 'react'
 import { ArrowLeft, Check, Search } from 'lucide-react'
 import type { AiConversationSummary } from '../persistence/ai-history'
 
@@ -13,6 +13,7 @@ export function AiConversationHistory({
   busy,
   error,
   searchRef,
+  currentRules,
   onBack,
   onSelect,
 }: {
@@ -22,6 +23,7 @@ export function AiConversationHistory({
   busy: boolean
   error: string
   searchRef: Ref<HTMLInputElement>
+  currentRules?: ReactNode
   onBack: () => void
   onSelect: (id: string) => void
 }) {
@@ -70,6 +72,7 @@ export function AiConversationHistory({
         </p>
       )}
       <div className="ai-history-list" aria-busy={loading}>
+        {currentRules}
         {!hasMatches && (
           <p className="ai-history-status" role="status">
             {loading ? '正在读取…' : search ? '没有匹配的对话' : '暂无对话记录'}

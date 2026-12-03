@@ -4,7 +4,7 @@ import { worldPosition, type Diagram, type DiagramEdge, type Point } from '../co
 import { routeOrthogonal } from '../core/orthogonal-layout'
 import { isContainer } from '../core/swimlanes'
 import { compareToOtherPaths, measureAiRoutes, routeEntersEndpoint, routePoints } from './ai-route-checks'
-import { routeActivity } from './activity-layout'
+import { activityLaneHeaders, activityRouteHitsHeader, laneBorderCrowding, laneBorderSegments, routeActivity } from './activity-layout'
 import { preferredRouteSpacing } from '../core/route-spacing'
 
 export function routeEditedStructure(
@@ -244,20 +244,31 @@ export function routeEditedActivity(
   if (!changed.length) return
   if (changed.length > 16) return skipped
   const eligible = new Set(changed.map((e) => e.id))
+  const borders = laneBorderSegments(doc.nodes.filter((node) => node.lanes))
+  const headers = activityLaneHeaders(doc.nodes)
   const score = (drawing: Diagram) => {
     const { crossings, overlap, closeParallel } = measureAiRoutes(drawing)
     let length = 0
     let bends = 0
+    let borderCrowding = 0
+    let invalid = 0
+    let diagonal = 0
     for (const edge of drawing.edges) {
       if (!eligible.has(edge.id)) continue
-      length += routeLength(routePoints(drawing, edge))
+      const path = routePoints(drawing, edge)
+      length += routeLength(path)
       bends += edge.vertices.length
+      if (borders.length) borderCrowding += laneBorderCrowding(path, borders)
+      if (routeEntersEndpoint(drawing, edge, path) || activityRouteHitsHeader(path, headers)) invalid++
+      if (path.slice(1).some((p, i) => p.x !== path[i].x && p.y !== path[i].y)) diagonal++
     }
     return [
-      drawing.edges.filter((e) => crossesNode(drawing, e)).length,
+      drawing.edges.filter((e) => crossesNode(drawing, e)).length + invalid,
       crossings,
       overlap,
       closeParallel,
+      borderCrowding,
+      diagonal,
       length + 24 * bends,
     ]
   }

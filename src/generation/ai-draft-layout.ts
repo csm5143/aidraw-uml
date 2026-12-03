@@ -130,14 +130,15 @@ export function compileAiComposite(input: unknown) {
 export function compileAiUseCases(input: unknown) {
   const spec = validateSpec(input)
   function* alternatives() {
-    for (const columns of [1, 3, 2]) yield () => compileSpec(spec, columns)
-    if (spec.actors.length < 3 || spec.actors.length > 8) return
+    if (spec.systemBoundary || !spec.relations.some(({ kind }) => kind === 'include' || kind === 'extend')) {
+      for (const columns of [1, 3, 2]) yield () => compileSpec(spec, columns, false)
+    }
     for (let index = 1; index <= Math.min(4, spec.actors.length - 1); index++) {
       const actors = [...spec.actors.slice(index), ...spec.actors.slice(0, index)]
-      yield () => compileSpec({ ...spec, actors })
+      yield () => compileSpec({ ...spec, actors }, undefined, false)
     }
   }
-  return bestLayout(compileSpec(spec), alternatives())
+  return bestLayout(compileSpec(spec, undefined, false), alternatives())
 }
 
 function orderedSteps(spec: ActivitySpec, reverse: boolean) {

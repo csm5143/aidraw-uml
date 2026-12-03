@@ -29,6 +29,8 @@ import { validateProfileDraft } from './profile-draft'
 import { validateCompositeDraft } from './composite-draft'
 import { compileEr, validateErDraft } from './er-draft'
 import { assertDfdDraft, compileDfd } from './dfd-draft'
+import { compileFunctionTree, validateFunctionTree } from './function-tree'
+import { compileArchitecture, validateArchitecture } from './architecture'
 
 export const AI_DIAGRAM_KINDS = [
   'usecase',
@@ -45,6 +47,8 @@ export const AI_DIAGRAM_KINDS = [
   'profile',
   'er',
   'dfd',
+  'functionTree',
+  'architecture',
 ] as const
 export type AiDiagramKind = (typeof AI_DIAGRAM_KINDS)[number]
 
@@ -63,6 +67,8 @@ const compilers = {
   profile: compileAiProfile,
   er: compileEr,
   dfd: compileDfd,
+  functionTree: compileFunctionTree,
+  architecture: compileArchitecture,
 }
 
 export function compileAiDraft(kind: AiDiagramKind, spec: unknown): Candidate {
@@ -93,6 +99,10 @@ function unique<T>(items: T[], signature: (item: T) => string) {
 
 export function validateAiDraft(kind: AiDiagramKind, input: unknown) {
   switch (kind) {
+    case 'functionTree':
+      return validateFunctionTree(input)
+    case 'architecture':
+      return validateArchitecture(input)
     case 'dfd':
       return assertDfdDraft(input)
     case 'er':

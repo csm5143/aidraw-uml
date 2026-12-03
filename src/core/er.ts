@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { Diagram, DiagramEdge, NodeKind, RelationKind } from './model'
+import type { Diagram, DiagramEdge, Issue, NodeKind, RelationKind } from './model'
 
 export const erKinds = ['erEntity', 'erAttribute', 'erRelationship', 'erTable'] as const
 export const erRelations = ['erAttributeLink', 'erParticipation', 'erForeignKey'] as const
@@ -8,6 +8,7 @@ export const erKeySchema = z.enum(erKeys)
 export const erKeyNames = { none: '', pk: 'PK', fk: 'FK', 'pk-fk': 'PK/FK' } as const
 export const erCardinalities = ['1', '0..1', '0..*', '1..*', '*'] as const
 export const chenCardinalities = [...erCardinalities, 'M', 'N'] as const
+export const erMissingCardinalityWarning = '有参与端未标基数，请按业务规则补充。'
 export const erScopeSchema = z.enum(['module', 'system'])
 const fieldName = z
   .string()
@@ -89,6 +90,46 @@ export function validateErDocument(doc: Diagram) {
         throw Error(`E-R 基数只能填写在实体或数据表端，当前关系可使用 ${allowed.join('、')}。`)
     }
   }
+}
+
+export function inspectEr(doc: Diagram): Issue[] {
+  if (doc.diagramType !== 'er') return []
+  const issues: Issue[] = []
+  const nodes = new Map(doc.nodes.map((node) => [node.id, node]))
+  const connected = new Set<string>()
+  const participants = new Map<string, number>()
+  const owned = new Map<string, Set<string>>()
+  for (const edge of doc.edges) {
+    const source = nodes.get(edge.source), target = nodes.get(edge.target)
+    if (!source || !target) continue
+    if (edge.kind === 'erAttributeLink') {
+      const [attribute, owner] = source.kind === 'erAttribute' ? [source, target] : [target, source]
+      connected.add(attribute.id)
+      const names = owned.get(owner.id) ?? new Set<string>()
+      const key = columnsKey(attribute.label.trim())
+      if (names.has(key)) issues.push({ code: 'er.duplicate-attribute', id: attribute.id, ids: [owner.id, attribute.id],
+        severity: 'warning', message: `「${owner.label}」重复使用属性名「${attribute.label}」。` })
+      names.add(key)
+      owned.set(owner.id, names)
+    } else if (edge.kind === 'erParticipation' || edge.kind === 'erForeignKey') {
+      for (const [end, node] of [['source', source], ['target', target]] as const) {
+        if (node.kind === 'erRelationship') participants.set(node.id, (participants.get(node.id) ?? 0) + 1)
+        if (hasErCardinality(edge, node.kind) && !edge[`${end}Multiplicity`]) {
+          const relation = source.kind === 'erRelationship' ? source.label : target.kind === 'erRelationship' ? target.label : edge.label
+          issues.push({ code: 'er.unspecified-cardinality', id: edge.id, ids: [edge.id, node.id], severity: 'info',
+            message: `「${relation || '联系'}」的「${node.label}」端未标基数，请按题面确认。` })
+        }
+      }
+    }
+  }
+  for (const node of doc.nodes) {
+    if (node.kind === 'erAttribute' && !connected.has(node.id)) issues.push({ code: 'er.unowned-attribute', id: node.id,
+      severity: 'warning', message: `属性「${node.label}」未连接所属实体或联系。` })
+    const count = participants.get(node.id) ?? 0
+    if (node.kind === 'erRelationship' && (count === 1 || (!count && doc.erScope === 'system')))
+      issues.push({ code: 'er.incomplete-relationship', id: node.id, severity: 'warning', message: `联系「${node.label}」的参与端不完整。` })
+  }
+  return issues
 }
 
 const fork = 'M0 -6 L9 0 M9 0 L0 6'

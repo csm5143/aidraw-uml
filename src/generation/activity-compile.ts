@@ -1,7 +1,7 @@
 import { crossesNode } from '../core/checks'
 import { emptyDiagram, makeEdge, makeNode, newId, validateDiagram, type DiagramNode } from '../core/model'
 import { SWIMLANE } from '../core/swimlanes'
-import { wrapLabel } from '../core/text'
+import { activityDecisionSize, wrapLabel } from '../core/text'
 import { END, validateActivity } from './activity-spec'
 import { guardWidth, routeActivity } from './activity-layout'
 import type { Candidate } from './compile'
@@ -93,10 +93,7 @@ export function compileActivity(input: unknown, separateEndings = false): Candid
       node.label = s.label
       node.width = s.kind === 'action' ? 192 : 164
       if (s.kind === 'decision') {
-        node.height = 94
-        // Keep short Chinese questions together where the lane has room.
-        while (node.width < 246 && wrapLabel(s.label, node.width * 0.6, node.style.fontSize).length > 1)
-          node.width += 2
+        Object.assign(node, activityDecisionSize(node))
       } else
         node.height = Math.max(56, 18 + wrapLabel(s.label, node.width - 20, node.style.fontSize).length * 20)
       return { key: s.id, node }
