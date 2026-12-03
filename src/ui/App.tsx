@@ -74,6 +74,9 @@ import { defaultPreferences, type Preferences } from '../persistence/preferences
 import { VisualStylePicker } from './VisualStylePicker'
 import { BatchStyle } from './BatchStyle'
 import { inspectDrawing } from '../core/checks'
+import { separateAiLines } from '../generation/ai-local-routing'
+import { applyRouteOptimization, buildRouteOptimization, routeOptimizationUnavailable, type RouteOptimization } from '../generation/route-optimization'
+import { RouteOptimizationDialog } from './RouteOptimizationDialog'
 import { SidebarResizeHandle, useSidebarWidths } from './SidebarResize'
 import { FreehandProperties, FreehandTools } from './FreehandTools'
 import type { InkStyle } from '../core/freehand'
@@ -132,6 +135,7 @@ export function App({
   preferences: sharedPreferences,
   onPreferencesChange,
   onSaveDrawing,
+  readRelatedDiagram,
   onSaveTemplate,
   canvasFocus,
   onCanvasRevealHandled,
@@ -163,6 +167,7 @@ export function App({
   preferences?: Preferences
   onPreferencesChange?: (patch: Partial<Preferences>) => void
   onSaveDrawing?: () => void
+  readRelatedDiagram?: (id: string) => Promise<Diagram>
   onSaveTemplate?: () => void
   canvasFocus?: CanvasFocus
   onCanvasRevealHandled?: (request: CanvasFocus) => void
@@ -266,10 +271,17 @@ export function App({
     cell: boolean
   } | null>(null)
   const [modal, setModal] = useState<
-      'samples' | 'help' | 'generation' | 'structure' | 'export' | 'import' | null
+      'samples' | 'help' | 'generation' | 'structure' | 'export' | 'import' | 'routing' | null
     >(null),
     [exportMenu, setExportMenu] = useState(false),
     [checking, setChecking] = useState(false)
+  const [routePreview, setRoutePreview] = useState<RouteOptimization>()
+  const routeTrigger = useRef<HTMLButtonElement>(null)
+  const closeRoutePreview = () => {
+    setModal(null)
+    setRoutePreview(undefined)
+    requestAnimationFrame(() => routeTrigger.current?.focus())
+  }
   const closeExport = useCallback(() => {
     setModal(null)
     setExportSnapshot(null)
@@ -399,7 +411,7 @@ export function App({
         return
       }
       if (modal) {
-        if (modal !== 'export' && event.key === 'Escape' && !event.isComposing) {
+        if (modal !== 'export' && modal !== 'routing' && event.key === 'Escape' && !event.isComposing) {
           event.preventDefault()
           setModal(null)
         }
@@ -499,7 +511,26 @@ export function App({
     edges = doc.edges.filter((e) => state.selection.includes(e.id))
   const selectedNode = state.selection.length === 1 ? nodes[0] : undefined,
     selectedEdge = state.selection.length === 1 ? edges[0] : undefined
-  const issues = useMemo(() => inspectDrawing(doc), [doc])
+  const spreadable = edges.length > 0 &&
+    edges.every((edge) => !edge.pendingRelation && edge.messageY === undefined && edge.routing !== 'curve')
+  const spreadSelectedLines = () => {
+    engine.flushEdit()
+    engine.commit('拉开连线间距', (draft) => separateAiLines(draft, edges.map(({ id }) => id)))
+  }
+  const parentId = doc.dfdContext?.parentDiagramId
+  const [checkedParent, setCheckedParent] = useState<{ id: string; document: Diagram | null }>()
+  useEffect(() => {
+    if (!parentId || !readRelatedDiagram || parentId === doc.id) return
+    let active = true
+    void readRelatedDiagram(parentId).then(
+      (document) => { if (active) setCheckedParent({ id: parentId, document }) },
+      () => { if (active) setCheckedParent({ id: parentId, document: null }) },
+    )
+    return () => { active = false }
+  }, [checking, doc.id, parentId, readRelatedDiagram])
+  const parent = parentId && parentId === checkedParent?.id ? checkedParent.document : undefined
+  const issues = useMemo(() => inspectDrawing(doc, parent), [doc, parent])
+  const routingUnavailable = checking ? routeOptimizationUnavailable(doc) : undefined
   const exportFile = async (format: 'source' | 'svg' | 'png') => {
     setExportMenu(false)
     try {
@@ -1147,6 +1178,20 @@ export function App({
           <div className="properties-scroll" hidden={aiDocked}>
             {checking ? (
               <div className="checks">
+                <button
+                  ref={routeTrigger}
+                  className="button"
+                  type="button"
+                  disabled={!!routingUnavailable}
+                  aria-describedby={routingUnavailable ? 'route-optimization-unavailable' : undefined}
+                  onClick={() => run(() => {
+                    setRoutePreview(buildRouteOptimization(engine.getSnapshot().document))
+                    setModal('routing')
+                  })}
+                >
+                  整图走线优化
+                </button>
+                {routingUnavailable && <p className="subtle" id="route-optimization-unavailable">{routingUnavailable}</p>}
                 <p className="subtle">提示仅供核对，不影响保存。</p>
                 {issues.length === 0 ? (
                   <div className="check-success">
@@ -1261,6 +1306,11 @@ export function App({
               </>
             ) : (
               <div className="inspector-empty">选择图形或连线</div>
+            )}
+            {!checking && !nodes.length && spreadable && (propertyTab === 'arrange' || edges.length > 1) && (
+              <section className="property-section">
+                <button className="button" type="button" onClick={() => run(spreadSelectedLines)}>拉开连线间距</button>
+              </section>
             )}
           </div>
         </aside>
@@ -1421,6 +1471,19 @@ export function App({
           onClose={closeExport}
         />
       )}
+      {modal === 'routing' && routePreview && (
+        <RouteOptimizationDialog
+          preview={routePreview}
+          stale={doc.id !== routePreview.base.id || doc.revision !== routePreview.base.revision}
+          onClose={closeRoutePreview}
+          onApply={() => {
+            if (busy || externalBusy || adapter.current?.active) throw Error('请先完成当前画布操作')
+            if (startup.status === 'protected' && protection) throw Error('请先处理受保护的本机存档')
+            if (applyRouteOptimization(engine, routePreview)) notify('已应用走线优化，可一次撤销')
+            closeRoutePreview()
+          }}
+        />
+      )}
       {context && (
         <div
           className="canvas-context-menu"
@@ -1433,6 +1496,9 @@ export function App({
               ? ([
                   ...(selectedEdge?.messageY !== undefined
                     ? [['在此后留出一行', () => engine.insertMessageGap(selectedEdge.id), false] as const]
+                    : []),
+                  ...(spreadable
+                    ? [['拉开连线间距', spreadSelectedLines, false] as const]
                     : []),
                   [
                     '复制',
@@ -1490,6 +1556,7 @@ export function App({
         modal !== 'generation' &&
         modal !== 'structure' &&
         modal !== 'export' &&
+        modal !== 'routing' &&
         modal !== 'import' && (
           <div
             className="modal-backdrop"

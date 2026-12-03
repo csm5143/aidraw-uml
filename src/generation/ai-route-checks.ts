@@ -1,9 +1,11 @@
 import { pathPoints } from '../core/geometry'
 import { crossesNode } from '../core/checks'
+import { isDfdBubble, isParallelDfdStore } from '../core/dfd'
 import { freeLinePoints } from '../core/free-lines'
 import { SEQUENCE } from '../core/constraints'
 import { nodeNames, worldPosition, type Diagram, type DiagramEdge, type Point } from '../core/model'
-import { edgeCaption, specialRoute } from '../core/uml'
+import { circleKinds, diamondKinds, edgeCaption, specialRoute } from '../core/uml'
+import { preferredRouteSpacing } from '../core/route-spacing'
 
 const delta = (a: Point, b: Point) => ({ x: b.x - a.x, y: b.y - a.y })
 const cross = (a: Point, b: Point) => a.x * b.y - a.y * b.x
@@ -14,7 +16,7 @@ const toSegments = (path: Point[]) => path.slice(1).map((end, index) => [path[in
 type Segment = ReturnType<typeof toSegments>[number]
 const emptyMetrics = () => ({ crossings: 0, overlap: 0, closeParallel: 0 })
 
-function addInterference(route: Segment[], other: Segment[], metrics: ReturnType<typeof emptyMetrics>) {
+function addInterference(route: Segment[], other: Segment[], metrics: ReturnType<typeof emptyMetrics>, gap: number) {
   for (const [a, b] of route)
     for (const [c, d] of other) {
       const u = delta(a, b),
@@ -32,32 +34,35 @@ function addInterference(route: Segment[], other: Segment[], metrics: ReturnType
       const shared = Math.max(0, Math.min(length, Math.max(start, end)) - Math.max(0, Math.min(start, end)))
       const separation = Math.abs(cross(u, offset)) / length
       if (separation < 0.001) metrics.overlap += shared
-      else if (separation < 12) metrics.closeParallel += shared
+      else if (separation < gap) metrics.closeParallel += shared
     }
 }
 
-export function compareToOtherPaths(paths: Point[][]) {
+export function compareToOtherPaths(paths: Point[][], gap = preferredRouteSpacing()) {
   const others = paths.map(toSegments)
   return (path: Point[]) => {
     const route = toSegments(path)
     const metrics = emptyMetrics()
-    for (const other of others) addInterference(route, other, metrics)
+    for (const other of others) addInterference(route, other, metrics, gap)
     return metrics
   }
 }
 
 export function measureAiRoutes(
   doc: Diagram,
-  onConflict?: (kind: 'overlap' | 'crossing', first: string, second: string) => void,
+  onConflict?: (kind: 'overlap' | 'crossing' | 'spacing', first: string, second: string) => void,
 ) {
   const paths = doc.edges.map((edge) => toSegments(routePoints(doc, edge)))
+  const spacing = preferredRouteSpacing(doc.diagramType)
   const { crossings, overlap, closeParallel } = paths.reduce((metrics, route, i) => {
     for (let j = 0; j < i; j++) {
-      const { crossings, overlap } = metrics
-      addInterference(route, paths[j], metrics)
+      const { crossings, overlap, closeParallel } = metrics
+      addInterference(route, paths[j], metrics, spacing)
       if (onConflict && metrics.crossings > crossings)
         onConflict('crossing', doc.edges[i].id, doc.edges[j].id)
       if (onConflict && metrics.overlap > overlap) onConflict('overlap', doc.edges[i].id, doc.edges[j].id)
+      else if (onConflict && metrics.closeParallel - closeParallel >= 36)
+        onConflict('spacing', doc.edges[i].id, doc.edges[j].id)
     }
     return metrics
   }, emptyMetrics())
@@ -76,7 +81,7 @@ export function routePoints(doc: Diagram, edge: DiagramEdge) {
 }
 
 export function routeEntersEndpoint(doc: Diagram, edge: DiagramEdge, points = routePoints(doc, edge)) {
-  if (!edge.vertices.length || points.length < 2) return false
+  if (points.length < 2) return false
   return (['source', 'target'] as const).some((end) => {
     const node = doc.nodes.find(({ id }) => id === edge[end])
     if (!node) return false
@@ -88,6 +93,15 @@ export function routeEntersEndpoint(doc: Diagram, edge: DiagramEdge, points = ro
     const x = start.x + (next.x - start.x) * t,
       y = start.y + (next.y - start.y) * t
     const bounds = worldPosition(node, doc.nodes)
+    if (isParallelDfdStore(node)) {
+      const outward = Math.abs(start.y - bounds.y) < 0.01 ? -1 : 1
+      return (next.y - start.y) * outward < 1
+    }
+    if (!edge.vertices.length) return false
+    if (node.kind === 'erRelationship' || diamondKinds.has(node.kind))
+      return Math.abs((x - bounds.x) / node.width - 0.5) + Math.abs((y - bounds.y) / node.height - 0.5) < 0.499
+    if (node.kind === 'erAttribute' || isDfdBubble(node) || circleKinds.has(node.kind))
+      return Math.hypot((x - bounds.x) / node.width - 0.5, (y - bounds.y) / node.height - 0.5) < 0.499
     return (
       x > bounds.x + 0.01 &&
       x < bounds.x + node.width - 0.01 &&
@@ -98,13 +112,13 @@ export function routeEntersEndpoint(doc: Diagram, edge: DiagramEdge, points = ro
 }
 
 export type AiRouteIssue = {
-  kind: '路径重叠' | '连线交叉' | '连线穿过图形'
+  kind: '路径重叠' | '连线交叉' | '连线穿过图形' | '平行线间距较窄'
   ids: string[]
   lines: string[]
 }
 
 export function inspectAiRoutes(doc: Diagram): AiRouteIssue[] {
-  if (!['activity', 'class', 'component', 'sequence', 'state'].includes(doc.diagramType)) return []
+  if (doc.diagramType === 'free') return []
   const edges = doc.edges.filter(
     (edge) => edge.kind !== 'freeLine' && !edge.pendingRelation && edge.routing !== 'curve',
   )
@@ -112,17 +126,11 @@ export function inspectAiRoutes(doc: Diagram): AiRouteIssue[] {
   if (edges.length > 100 || segments > 500 || segments * doc.nodes.length > 150000) return []
   const names = new Map(doc.nodes.map(({ id, label, kind }) => [id, label || nodeNames[kind]]))
   const lines = new Map(
-    edges.map((edge) => [
-      edge.id,
-      [names.get(edge.source), names.get(edge.target)].join(' → ') +
-        (['sequence', 'state'].includes(doc.diagramType)
-          ? edgeCaption(edge).trim()
-            ? ` · ${edgeCaption(edge).trim()}`
-            : ''
-          : edge.guard
-            ? ` [${edge.guard}]`
-            : ''),
-    ]),
+    edges.map((edge) => {
+      const caption = edgeCaption(edge).trim()
+      const endpoints = [names.get(edge.source), names.get(edge.target)].join(' → ')
+      return [edge.id, caption ? `${endpoints} · ${caption}` : endpoints]
+    }),
   )
   const issues: AiRouteIssue[] = []
   const add = (kind: AiRouteIssue['kind'], ids: string[]) =>
@@ -147,7 +155,7 @@ export function inspectAiRoutes(doc: Diagram): AiRouteIssue[] {
     )
       add('连线穿过图形', [edge.id])
   measureAiRoutes({ ...doc, edges }, (kind, first, second) =>
-    add(kind === 'overlap' ? '路径重叠' : '连线交叉', [first, second]),
+    add(kind === 'overlap' ? '路径重叠' : kind === 'spacing' ? '平行线间距较窄' : '连线交叉', [first, second]),
   )
   return issues
 }

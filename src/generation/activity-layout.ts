@@ -4,6 +4,7 @@ import { SWIMLANE } from '../core/swimlanes'
 import { wrapLabel } from '../core/text'
 import { edgeCaption } from '../core/uml'
 import { measureAiRoutes, routePoints } from './ai-route-checks'
+import { routeSpacing } from '../core/route-spacing'
 
 type Side = 'left' | 'right' | 'top' | 'bottom'
 type Box = { x: number; y: number; width: number; height: number }
@@ -105,6 +106,17 @@ export function routeActivity(doc: Diagram, branchSides: Map<string, Side>, sele
       }
     }
   }
+  const current = measureAiRoutes({ ...doc, edges: best.edges })
+  if (current.closeParallel > 0) {
+    const widened = chooseRoutes(doc, branchSides, true, true, selected, routeSpacing)
+    const after = measureAiRoutes({ ...doc, edges: widened.edges })
+    if (
+      widened.quality.every((value, i) => value <= best.quality[i]) &&
+      widened.crowdedLength <= best.crowdedLength &&
+      after.closeParallel < current.closeParallel
+    )
+      best = widened
+  }
   doc.edges = best.edges
   return best.status
 }
@@ -115,11 +127,12 @@ function chooseRoutes(
   spaceParallel: boolean,
   extraChannels: boolean,
   selected?: ReadonlySet<string>,
+  flowClearance = laneClearance,
 ) {
   const rank = ({ quality, crowdedLength }: ReturnType<typeof routeInOrder>) =>
     spaceParallel ? [...quality.slice(0, -1), crowdedLength, quality.at(-1)!] : quality
   const inputOrder = doc.edges.flatMap((edge, i) => (!selected || selected.has(edge.id) ? [i] : []))
-  let best = routeInOrder(doc, branchSides, inputOrder, false, spaceParallel, extraChannels, selected)
+  let best = routeInOrder(doc, branchSides, inputOrder, false, spaceParallel, extraChannels, selected, flowClearance)
   if (rank(best).some(Boolean)) {
     // Neighboring steps and short retry loops can reserve their channels before long branches.
     const rows = new Map(doc.nodes.map((node) => [node.id, worldPosition(node, doc.nodes).y]))
@@ -129,7 +142,7 @@ function chooseRoutes(
     const byDistance = [...inputOrder].sort((a, b) => Math.abs(spans[a]) - Math.abs(spans[b]))
     const forwardFirst = [...byDistance].sort((a, b) => Number(spans[a] < 0) - Number(spans[b] < 0))
     for (const order of [nearReturns, forwardFirst, byDistance]) {
-      const alternate = routeInOrder(doc, branchSides, order, true, spaceParallel, extraChannels, selected)
+      const alternate = routeInOrder(doc, branchSides, order, true, spaceParallel, extraChannels, selected, flowClearance)
       const current = rank(best)
       const next = rank(alternate)
       const difference = next.findIndex((value, i) => value !== current[i])
@@ -148,6 +161,7 @@ function routeInOrder(
   spaceParallel: boolean,
   extraChannels: boolean,
   selected?: ReadonlySet<string>,
+  flowClearance = laneClearance,
 ) {
   const figures = doc.nodes.filter((n) => n.kind !== 'swimlaneGroup')
   const nodes = new Map(figures.map((n) => [n.id, n]))
@@ -284,7 +298,7 @@ function routeInOrder(
                 if (crosses(p, q, u, v)) return total + 260
                 const shared = parallelLength(p, q, u, v, 0)
                 const spacingCost = spaceParallel
-                  ? 8 * (parallelLength(p, q, u, v, laneClearance - 0.001) - shared)
+                  ? 8 * (parallelLength(p, q, u, v, flowClearance - 0.001) - shared)
                   : 0
                 return total + 36 * shared + spacingCost
               }, 0),

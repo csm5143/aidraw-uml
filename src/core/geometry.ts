@@ -1,6 +1,7 @@
 import { contourPoint } from './contours'
 import { isContainer, groupMinimumHeight } from './swimlanes'
 import { circleKinds, diamondKinds } from './uml'
+import { isDfdBubble } from './dfd'
 import { contentSize } from './notation'
 import { isDeploymentTarget } from './deployment'
 import { containerInsets, isNestedContainer, isNestedKind } from './containment'
@@ -65,6 +66,7 @@ export function minimumResizeSize(node: DiagramNode, nodes: DiagramNode[]) {
         node.kind === 'compositeFrame' ||
         node.kind === 'profileFrame' ||
         node.kind === 'profileMetaclass' ||
+        node.kind === 'erTable' ||
         isNestedKind(node.kind)
         ? contentSize(node).height
         : 0,
@@ -103,7 +105,7 @@ export function projectAttachment(
   if (Math.hypot(dx, dy) < 0.00001) dx = 0.5
   if (node.kind === 'lifeline')
     return { mode: 'fixed', x: 0.5, y: round(Math.max(60 / node.height, Math.min(1, local.y / node.height))) }
-  const scale = circleKinds.has(node.kind)
+  const scale = circleKinds.has(node.kind) || isDfdBubble(node)
     ? 0.5 / Math.hypot(dx, dy)
     : diamondKinds.has(node.kind)
       ? 0.5 / (Math.abs(dx) + Math.abs(dy))
@@ -117,7 +119,7 @@ export function isBoundaryAttachment(node: DiagramNode, a: Anchor) {
     dy = a.y - 0.5
   if (node.kind === 'lifeline') return Math.abs(a.x - 0.5) < EPSILON && a.y >= 60 / node.height
   if (diamondKinds.has(node.kind)) return Math.abs(Math.abs(dx) + Math.abs(dy) - 0.5) < EPSILON
-  return circleKinds.has(node.kind)
+  return circleKinds.has(node.kind) || isDfdBubble(node)
     ? Math.abs(dx * dx + dy * dy - 0.25) < 0.0002
     : Math.abs(Math.max(Math.abs(dx), Math.abs(dy)) - 0.5) < EPSILON
 }

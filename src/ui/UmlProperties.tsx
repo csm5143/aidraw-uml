@@ -12,6 +12,7 @@ import type {
 } from '../core/model'
 import { compareMessageNumbers } from '../core/communication'
 import { isCompositeConnector } from '../core/composite'
+import { chenCardinalities, erCardinalities, erKeyNames, erKeys, hasErCardinality } from '../core/er'
 import {
   profileAttributeText,
   profileConstraintLabel,
@@ -285,6 +286,22 @@ export function UmlNodeProperties({
   )
   return (
     <>
+      {(node.kind === 'dfdProcess' || node.kind === 'dfdStore') && (
+        <section className="property-section">
+          {text('编号', node.dfdNumber ?? '', (dfdNumber) => patch({ dfdNumber }))}
+        </section>
+      )}
+      {(node.kind === 'erEntity' || node.kind === 'erTable') && (
+        <section className="property-section">
+          {text('业务模块', node.erModule ?? '', (erModule) => patch({ erModule }))}
+        </section>
+      )}
+      {node.kind === 'erAttribute' && (
+        <section className="property-section">
+          <ErKeyField label="属性键" value={node.erKey} onChange={(erKey) => run(() => patch({ erKey }))} />
+        </section>
+      )}
+      {node.erColumns && <ErColumns node={node} engine={engine} run={run} />}
       {node.instance && <InstanceProperties node={node} engine={engine} run={run} />}
       {node.stereotype && <StereotypeProperties node={node} engine={engine} run={run} />}
       {node.kind === 'compositePart' && (
@@ -543,6 +560,46 @@ export function UmlNodeProperties({
     </>
   )
 }
+
+type ErColumn = NonNullable<DiagramNode['erColumns']>[number]
+function ErKeyField({ label, value, onChange }: { label: string; value?: ErColumn['key']; onChange: (key: NonNullable<ErColumn['key']>) => void }) {
+  return (
+    <label className="select-label">
+      {label}
+      <select aria-label={label} value={value ?? 'none'} onChange={(event) => onChange(event.target.value as NonNullable<ErColumn['key']>)}>
+        {erKeys.map((key) => <option value={key} key={key}>{erKeyNames[key] || '无'}</option>)}
+      </select>
+    </label>
+  )
+}
+
+function ErColumns({ node, engine, run }: { node: DiagramNode; engine: EditorEngine; run: Run }) {
+  const columns = node.erColumns!
+  const save = (erColumns: ErColumn[]) => engine.updateNode(node.id, { erColumns }, '编辑 E-R 数据表字段')
+  const update = (id: string, fields: Partial<ErColumn>) => save(columns.map((column) =>
+    column.id === id ? { ...column, ...fields } : column))
+  return (
+    <section className="property-section">
+      <div className="section-title">
+        <h4>数据表字段</h4>
+        <button type="button" className="button compact" disabled={columns.length >= 40} onClick={() => run(() => {
+          let name = '新字段'
+          for (let index = 2; columns.some((column) => column.name === name); index++) name = '新字段' + index
+          save([...columns, { id: newId(), name }])
+        })}>添加字段</button>
+      </div>
+      {columns.map((column) => (
+        <details key={column.id} className="member-row">
+          <summary>{column.name}</summary>
+          <TextProperty label="字段名称" value={column.name} engine={engine} apply={(name) => update(column.id, { name })} />
+          <TextProperty label="字段类型" value={column.dataType ?? ''} engine={engine} apply={(dataType) => update(column.id, { dataType })} />
+          <ErKeyField label="字段键" value={column.key} onChange={(key) => run(() => update(column.id, { key }))} />
+          <button type="button" className="button compact" onClick={() => run(() => save(columns.filter(({ id }) => id !== column.id)))}>删除字段</button>
+        </details>
+      ))}
+    </section>
+  )
+}
 function CommunicationMessages({
   edge,
   doc,
@@ -700,7 +757,7 @@ export function UmlEdgeProperties({
               {(type === 'free' ? (['association'] as const) : diagramDefinitions[type].relations)
                 .filter(
                   (kind) =>
-                    !['component', 'deployment', 'package'].includes(type) ||
+                    !['component', 'deployment', 'package', 'er'].includes(type) ||
                     !source ||
                     !target ||
                     canConnect(type, source.kind, target.kind, kind, source === target),
@@ -757,6 +814,30 @@ export function UmlEdgeProperties({
                   </select>
                 </label>
               )}
+            </section>
+          )}
+          {type === 'er' && edge.kind !== 'erAttributeLink' && (
+            <section className="property-section">
+              <h4>参与端</h4>
+              {(['source', 'target'] as const).map((end) => {
+                const node = end === 'source' ? source : target
+                if (!node || !hasErCardinality(edge, node.kind)) return null
+                const label = end === 'source' ? '起点' : '终点'
+                const key = `${end}Multiplicity` as const
+                return (
+                  <div key={end}>
+                    <label className="select-label">
+                      {label}基数 · {node.label}
+                      <select aria-label={label + '基数'} value={edge[key] ?? ''} onChange={(event) => run(() => update({ [key]: event.target.value || undefined }))}>
+                        <option value="">待确认</option>
+                        {(edge.kind === 'erParticipation' ? chenCardinalities : erCardinalities)
+                          .map((value) => <option key={value}>{value}</option>)}
+                      </select>
+                    </label>
+                    {field(label + '角色', `${end}Role`)}
+                  </div>
+                )
+              })}
             </section>
           )}
         </>

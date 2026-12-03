@@ -46,6 +46,8 @@ import {
   sequenceMessages,
 } from './ai-local-sequence'
 import { assertLocalStateChanges } from './ai-local-state'
+import { erColumnSchema, erKeys, erKinds } from '../core/er'
+import { dfdKinds, dfdNotationIn, inspectDfd, nextDfdNumber, renameDfdEntity } from '../core/dfd'
 import {
   addCommunicationMessage,
   communicationMessageSchema,
@@ -133,6 +135,9 @@ export const localOperationsSchema = z
         })
         .strict(),
       z.object({ type: z.literal('removeRelation'), id }).strict(),
+      z.object({ type: z.literal('editErNode'), id, module: z.string().trim().max(80).optional(), key: z.enum(erKeys).optional() }).strict(),
+      z.object({ type: z.literal('setErColumn'), id, column: id.optional(), fields: erColumnSchema.omit({ id: true }).partial() }).strict(),
+      z.object({ type: z.literal('removeErColumn'), id, column: id }).strict(),
       z.object({ type: z.literal('removeNode'), id }).strict(),
       z.object({ type: z.literal('editRelation'), id, fields: edgeFields }).strict(),
       z.object({ type: z.literal('moveToLane'), id, group: id, lane: id }).strict(),
@@ -421,7 +426,7 @@ export function resolveSelectedLayout(
     }
   }
   if (
-    /^(?:选中(?:的)?|这(?:几根|几条|根|条|些))(?:重叠的)?(?:线|连线|折线)(?:分开|错开|重新走线|绕开图形)$/u.test(
+    /^(?:选中(?:的)?|这(?:几根|几条|根|条|些))(?:重叠的)?(?:线|连线|折线)(?:分开|错开|拉开|疏开|加大间距|重新走线|绕开图形)(?:一点|一些)?$/u.test(
       command,
     )
   ) {
@@ -795,6 +800,9 @@ export function describeLocalCanvas(canvas: z.infer<typeof localCanvasSchema>, g
   const context = {
     selected,
     total: { nodes: nodes.length, edges: edges.length },
+    erScope: doc.erScope,
+    dfdLevel: doc.dfdLevel,
+    dfdContext: doc.dfdContext,
     ...(nodes.length > limit || edges.length > limit ? { partial: true } : {}),
     nodes: nodes.slice(0, limit).map((n) => {
       const position = geometry ? worldPosition(n, doc.nodes) : undefined
@@ -815,6 +823,11 @@ export function describeLocalCanvas(canvas: z.infer<typeof localCanvasSchema>, g
         classifier: n.classifier,
         instance: n.instance,
         stereotype: n.stereotype,
+        erColumns: n.erColumns,
+        erKey: n.erKey,
+        erModule: n.erModule,
+        dfdNumber: n.dfdNumber,
+        dfdEntityId: n.dfdEntityId,
         port: n.port,
         partType: n.partType,
         behavior: n.behavior,
@@ -891,6 +904,8 @@ function placeNode(doc: Diagram, operation: Extract<Operation, { type: 'addNode'
   if (
     ![
       ...deploymentKinds,
+      ...erKinds,
+      ...dfdKinds,
       'package',
       'actor',
       'usecase',
@@ -921,9 +936,12 @@ function placeNode(doc: Diagram, operation: Extract<Operation, { type: 'addNode'
         : undefined
   if (operation.kind === 'usecase' && boundaries.length > 1 && !parent)
     throw Error('请指定新用例所属的系统边界。')
-  const node = { ...makeNode(operation.kind, { x: 0, y: 0 }), id: operation.id, label: operation.name }
+  const node = { ...makeNode(operation.kind, { x: 0, y: 0 }, dfdNotationIn(doc)), id: operation.id, label: operation.name }
+  const dfdNumber = nextDfdNumber(node.kind, doc)
+  if (dfdNumber) node.dfdNumber = dfdNumber
   if (
     node.kind === 'component' ||
+    node.kind === 'erTable' ||
     node.kind === 'profileMetaclass' ||
     node.classifier ||
     node.instance ||
@@ -1040,6 +1058,8 @@ function patchRelation(doc: Diagram, edge: DiagramEdge, fields: z.infer<typeof e
     'label',
     ...(type === 'activity' ? ['guard'] : []),
     ...(type === 'state' ? ['trigger', 'guard', 'effect'] : []),
+    ...(type === 'er' && kind !== 'erAttributeLink'
+      ? ['sourceRole', 'targetRole', 'sourceMultiplicity', 'targetMultiplicity'] : []),
     ...(type === 'class' && ['association', 'aggregation', 'composition'].includes(kind)
       ? ['sourceRole', 'targetRole', 'sourceMultiplicity', 'targetMultiplicity']
       : []),
@@ -1058,6 +1078,7 @@ function patchRelation(doc: Diagram, edge: DiagramEdge, fields: z.infer<typeof e
     throw Error('请指定聚合或组合的整体端。')
   for (const m of [fields.sourceMultiplicity, fields.targetMultiplicity]) {
     if (!m?.trim()) continue
+    if (kind === 'erParticipation' && /^[MN]$/iu.test(m.trim())) continue
     if (
       !/^(?:\*|\d+(?:\.\.(?:\d+|\*))?)$/.test(m) ||
       (m.includes('..') && m.split('..')[1] !== '*' && Number(m.split('..')[0]) > Number(m.split('..')[1]))
@@ -1075,6 +1096,10 @@ function patchRelation(doc: Diagram, edge: DiagramEdge, fields: z.infer<typeof e
       if (!permitted.includes(key)) delete edge[key]
   }
   Object.assign(edge, fields)
+  if (kind === 'erParticipation') {
+    for (const end of ['sourceMultiplicity', 'targetMultiplicity'] as const)
+      if (fields[end] !== undefined) edge[end] = fields[end].trim().toUpperCase()
+  }
 }
 
 function updateMember(
@@ -1186,6 +1211,8 @@ export function buildLocalEdit(
       if (
         edge.kind === 'controlFlow' ||
         edge.kind === 'transition' ||
+        edge.kind === 'dfdFlow' ||
+        doc.diagramType === 'er' ||
         doc.diagramType === 'class' ||
         isCompositeConnector(edge.kind) ||
         ['component', 'deployment', 'package', 'object', 'communication', 'profile'].includes(
@@ -1247,7 +1274,7 @@ export function buildLocalEdit(
             edge[end] = to
             edge[`${end}Anchor`] = { mode: 'auto' }
             delete edge[`${end}Point`]
-            if (edge.kind === 'controlFlow' || edge.kind === 'transition' || doc.diagramType === 'class')
+            if (['controlFlow', 'transition', 'dfdFlow'].includes(edge.kind) || ['class', 'er'].includes(doc.diagramType))
               reroute.add(edge.id)
             if (isCompositeConnector(edge.kind)) reroute.add(edge.id)
             if (
@@ -1268,15 +1295,17 @@ export function buildLocalEdit(
     if (op.type === 'removeNode') {
       if (
         !node.instance &&
+        !(erKinds as readonly string[]).includes(node.kind) &&
+        !(dfdKinds as readonly string[]).includes(node.kind) &&
         (!removeObsoleteFlowNodes || !['action', 'state', 'decision', 'choice', 'merge'].includes(node.kind))
       )
-        throw Error('可以移除对象实例，整套检查也可移除已废弃的活动或状态节点。')
+        throw Error('可以移除对象实例、E-R 或数据流图图元，整套检查也可移除已废弃的活动或状态节点。')
       if (node.locked) throw Error('不能移除锁定的节点。')
       if (doc.edges.some((edge) => edge.source === node.id || edge.target === node.id))
         throw Error(`仍有连线接入「${node.label}」，请先明确改接或删除这些关系。`)
       doc.nodes = doc.nodes.filter((item) => item !== node)
     } else if (op.type === 'rename') {
-      node.label = op.name
+      renameDfdEntity(doc, node, op.name)
       nodesWithContent.add(node.id)
     } else if (op.type === 'setStereotypeAttribute' || op.type === 'removeStereotypeAttribute') {
       if (!node.stereotype) throw Error('请选择轮廓图中的构造型。')
@@ -1323,6 +1352,30 @@ export function buildLocalEdit(
       if (node.lanes.some((other) => other.id !== lane.id && other.name === op.name))
         throw Error('同一泳道组内已有这个名称。')
       lane.name = op.name
+    } else if (op.type === 'editErNode') {
+      if (op.key !== undefined) {
+        if (node.kind !== 'erAttribute') throw Error('请选择 E-R 属性。')
+        node.erKey = op.key
+      }
+      if (op.module !== undefined) {
+        if (node.kind !== 'erEntity' && node.kind !== 'erTable') throw Error('请选择实体或数据表。')
+        node.erModule = op.module
+      }
+      nodesWithContent.add(node.id)
+    } else if (op.type === 'setErColumn' || op.type === 'removeErColumn') {
+      if (!node.erColumns) throw Error('请选择 E-R 数据表。')
+      if (op.type === 'removeErColumn') {
+        find(node.erColumns, op.column, '字段')
+        node.erColumns = node.erColumns.filter(({ id }) => id !== op.column)
+      } else if (op.column) {
+        Object.assign(find(node.erColumns, op.column, '字段'), op.fields)
+      } else {
+        if (!op.fields.name) throw Error('新增字段需要填写名称。')
+        node.erColumns.push({ ...op.fields, name: op.fields.name, id: `er-column-${node.erColumns.length + 1}` })
+        const column = node.erColumns.at(-1)!
+        while (node.erColumns.slice(0, -1).some(({ id }) => id === column.id)) column.id += '-'
+      }
+      nodesWithContent.add(node.id)
     } else if (op.type === 'stateBehavior') {
       if (!node.behavior) throw Error('只有普通状态支持进入、执行和退出行为。')
       Object.assign(node.behavior, op.fields)
@@ -1360,16 +1413,17 @@ export function buildLocalEdit(
       n.kind === 'compositeFrame' ||
       n.kind === 'profileFrame' ||
       n.kind === 'profileMetaclass' ||
+      n.kind === 'erTable' ||
       isNestedKind(n.kind)
     ) {
       const height = contentSize(n).height
       if (height > n.height && nodesWithContent.has(n.id)) {
         if (n.locked) throw Error(`「${n.label}」的尺寸已锁定，内容需要更多高度。`)
-        if (doc.diagramType === 'class' && n.classifier) {
+        if ((doc.diagramType === 'class' && n.classifier) || n.kind === 'erTable') {
           const below = doc.nodes.find(
             (node) =>
               node.id !== n.id &&
-              node.classifier &&
+              (node.classifier || node.kind === 'erTable') &&
               n.x < node.x + node.width &&
               n.x + n.width > node.x &&
               n.y + n.height < node.y + node.height &&
@@ -1422,7 +1476,12 @@ export function buildLocalEdit(
     operations.data.flatMap((op) => (op.type === 'positionLabel' ? [op.id] : [])),
   )
   if (doc.diagramType === 'state') assertLocalStateChanges(validated, doc)
-  if (['activity', 'class', 'component', 'state'].includes(doc.diagramType)) {
+  if (doc.diagramType === 'dfd') {
+    const oldIssues = new Set(inspectDfd(validated).map(({ code, id, message }) => JSON.stringify([code, id, message])))
+    const newIssues = inspectDfd(doc).filter(({ code, id, message }) => !oldIssues.has(JSON.stringify([code, id, message])))
+    if (newIssues.length) throw Error(newIssues.slice(0, 3).map(({ message }) => message).join(' '))
+  }
+  if (['activity', 'class', 'component', 'state', 'er', 'dfd'].includes(doc.diagramType)) {
     const warning =
       doc.diagramType === 'activity'
         ? routeEditedActivity(validated, doc, reroute, positionedLabels)
@@ -1599,6 +1658,9 @@ function describeChanges(before: Diagram, after: Diagram): Change[] {
             : '',
           JSON.stringify(previous.behavior) !== JSON.stringify(n.behavior) ? '状态行为' : '',
           JSON.stringify(previous.fragment) !== JSON.stringify(n.fragment) ? '组合片段' : '',
+          previous.erModule !== n.erModule ? `业务模块 ${n.erModule || '清除'}` : '',
+          previous.erKey !== n.erKey ? `属性键 ${n.erKey || '清除'}` : '',
+          JSON.stringify(previous.erColumns) !== JSON.stringify(n.erColumns) ? '数据表字段' : '',
           JSON.stringify(previous.lanes) !== JSON.stringify(n.lanes) ? '泳道名称' : '',
         ]
           .filter(Boolean)
@@ -1650,7 +1712,7 @@ function describeChanges(before: Diagram, after: Diagram): Change[] {
         ? ' · 标签位置'
         : ''
     const ends =
-      edgeDiagramType(after, e) === 'class'
+      ['class', 'er'].includes(edgeDiagramType(after, e))
         ? (['source', 'target'] as const).flatMap((end) => {
             const changed = previous?.[end] !== e[end]
             const role = e[`${end}Role`]

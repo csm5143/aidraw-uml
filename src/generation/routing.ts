@@ -1,6 +1,7 @@
 import { pathPoints, presetAnchor, samePoint } from '../core/geometry'
 import { worldPosition, type Diagram, type DiagramEdge, type Point } from '../core/model'
 import { crossesNode } from '../core/checks'
+import { routeSpacing } from '../core/route-spacing'
 export { crossesNode } from '../core/checks'
 
 type Segment = readonly [Point, Point]
@@ -29,10 +30,12 @@ function interaction([a, b]: Segment, [c, d]: Segment) {
   if (length < 0.001 || magnitude(cd) < 0.001) return 0
   const determinant = cross(ab, cd)
   if (Math.abs(determinant) < 0.001) {
-    if (Math.abs(cross(ab, ac) / length) > 0.001) return 0
+    const separation = Math.abs(cross(ab, ac) / length)
+    if (separation >= routeSpacing) return 0
     const start = dot(ab, ac) / length,
       end = dot(ab, vector(a, d)) / length
-    return 24 * Math.max(0, Math.min(length, Math.max(start, end)) - Math.max(0, Math.min(start, end)))
+    const shared = Math.max(0, Math.min(length, Math.max(start, end)) - Math.max(0, Math.min(start, end)))
+    return shared * (separation < 0.001 ? 24 : 3 * (1 - separation / routeSpacing))
   }
   const t = cross(ac, cd) / determinant,
     u = cross(ac, ab) / determinant

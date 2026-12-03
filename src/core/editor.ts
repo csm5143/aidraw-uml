@@ -34,6 +34,7 @@ import {
 import { rerouteMovedNestedLinks } from './nested-routing'
 import { addCommunicationMessage, nextCommunicationNumber } from './communication'
 import { syncCompositePorts } from './composite'
+import { dfdNotationIn, nextDfdNumber, renameDfdEntity } from './dfd'
 
 type HistoryEntry = { label: string; before: Diagram; after: Diagram }
 export type EditorSnapshot = {
@@ -154,7 +155,9 @@ export class EditorEngine {
           ? 'free'
           : this.doc.diagramType
     if (!diagramDefinitions[type].nodes.includes(kind)) throw Error('当前图纸不支持此图元')
-    const node = makeNode(kind, position)
+    const node = makeNode(kind, position, dfdNotationIn(this.doc))
+    const dfdNumber = nextDfdNumber(kind, this.doc)
+    if (dfdNumber) node.dfdNumber = dfdNumber
     if (kind === 'usecase') {
       const boundaries = this.doc.nodes.filter((n) => n.kind === 'boundary')
       const parent = boundaries.find((b) => {
@@ -225,6 +228,7 @@ export class EditorEngine {
       if (node?.lanes && update.height !== undefined && update.height < groupMinimumHeight(doc, node))
         throw Error('高度不足以容纳内部图形')
       if (node) Object.assign(node, update, { id: node.id, kind: node.kind })
+      if (node?.dfdEntityId && update.label !== undefined) renameDfdEntity(doc, node, update.label)
       if (
         node &&
         (node.classifier ||
@@ -234,6 +238,7 @@ export class EditorEngine {
           node.kind === 'compositeFrame' ||
           node.kind === 'profileFrame' ||
           node.kind === 'profileMetaclass' ||
+          node.kind === 'erTable' ||
           isNestedKind(node.kind))
       ) {
         const size = contentSize(node)
@@ -511,12 +516,14 @@ export class EditorEngine {
       const communicationOffset = Number(nextCommunicationNumber(doc.edges)) - 1
       if (source.schemaVersion === 4 && doc.diagramType === 'activity') doc.schemaVersion = 4
       const laneIds = new Map(source.nodes.flatMap((n) => (n.lanes ?? []).map((l) => [l.id, newId()])))
+      const entityIds = new Map(source.nodes.filter(({ dfdEntityId }) => dfdEntityId).map(({ dfdEntityId }) => [dfdEntityId, newId()]))
       for (const node of source.nodes) {
         const parentId = node.parentId ? ids.get(node.parentId) : undefined
         doc.nodes.push({
           ...node,
           id: ids.get(node.id)!,
           parentId,
+          ...(node.dfdEntityId ? { dfdEntityId: entityIds.get(node.dfdEntityId) } : {}),
           ...(node.lanes ? { lanes: node.lanes.map((l) => ({ ...l, id: laneIds.get(l.id)! })) } : {}),
           ...(node.laneId ? { laneId: laneIds.get(node.laneId)! } : {}),
           x: node.x + (parentId ? 0 : dx),

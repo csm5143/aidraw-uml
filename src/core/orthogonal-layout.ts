@@ -1,4 +1,5 @@
 import { attachmentPoint, pathPoints, projectAttachment } from './geometry'
+import { isDfdBubble, isParallelDfdStore } from './dfd'
 import {
   worldPosition,
   type Anchor,
@@ -11,6 +12,8 @@ import { containerInsets } from './containment'
 import { wrapLabel } from './text'
 import { edgeCaption, specialRoute } from './uml'
 import { isCompositeConnector, syncCompositePorts } from './composite'
+import { preferredRouteSpacing } from './route-spacing'
+import { isContainer, SWIMLANE } from './swimlanes'
 
 type Side = 'left' | 'right' | 'top' | 'bottom'
 type Segment = [Point, Point]
@@ -31,7 +34,7 @@ const boundsIntersect = ([a, b]: Segment, box: Box, pad = 0) =>
   Math.max(a.y, b.y) >= box.y - pad &&
   Math.min(a.y, b.y) <= box.y + box.height + pad
 
-function interference([a, b]: Segment, [c, d]: Segment, separateParallel: boolean) {
+function interference([a, b]: Segment, [c, d]: Segment, parallelGap: number, dfd = false) {
   const horizontal = a.y === b.y,
     other = c.y === d.y
   if (horizontal !== other) {
@@ -41,13 +44,14 @@ function interference([a, b]: Segment, [c, d]: Segment, separateParallel: boolea
   const axis = horizontal ? 'x' : 'y'
   const perpendicular = horizontal ? 'y' : 'x'
   const gap = Math.abs(a[perpendicular] - c[perpendicular])
-  if (gap >= (separateParallel ? 12 : 0.001)) return 0
+  if (gap >= parallelGap) return 0
   const length = Math.max(
     0,
     Math.min(Math.max(a[axis], b[axis]), Math.max(c[axis], d[axis])) -
       Math.max(Math.min(a[axis], b[axis]), Math.min(c[axis], d[axis])),
   )
-  return length * (gap < 0.001 ? 20 : 3)
+  if (dfd && length > 0 && gap < 0.001) return 5000 + length * 45
+  return length * (gap < 0.001 ? 20 : 4 * (1 - (gap / parallelGap) * 0.5))
 }
 
 function crossesSegment([a, b]: Segment, [c, d]: Segment) {
@@ -93,14 +97,15 @@ function simplify(points: Point[]) {
 type Port = { side: Side; anchor: Anchor; point: Point; tip: Point }
 function ports(node: DiagramNode, slot: number, count: number, escape: number, constrained?: Side): Port[] {
   const frac = count === 1 ? 0.5 : Math.round((0.19 + (0.62 * slot) / (count - 1)) * 10000) / 10000
-  return (constrained ? [constrained] : sides).map((side) => {
+  const allowedSides = constrained ? [constrained] : isParallelDfdStore(node) ? (['top', 'bottom'] as const) : sides
+  return allowedSides.map((side) => {
     const horizontal = side === 'left' || side === 'right'
     const envelope = {
       mode: 'fixed' as const,
       x: horizontal ? Number(side === 'right') : frac,
       y: horizontal ? frac : Number(side === 'bottom'),
     }
-    const anchor = ['stateInitial', 'stateFinal', 'choice'].includes(node.kind)
+    const anchor = isDfdBubble(node) || ['stateInitial', 'stateFinal', 'choice', 'erRelationship', 'erAttribute'].includes(node.kind)
       ? projectAttachment(node, { x: envelope.x * node.width, y: envelope.y * node.height })
       : envelope
     const point = attachmentPoint(node, anchor, node, [node])
@@ -115,8 +120,10 @@ export function routeOrthogonal(
   rows: number[],
   selected?: ReadonlySet<string>,
   avoidCrossings = false,
+  spacing = preferredRouteSpacing(doc.diagramType),
 ) {
   const state = doc.diagramType === 'state'
+  const dfd = doc.diagramType === 'dfd'
   const nested =
     doc.diagramType === 'component' ||
     doc.diagramType === 'deployment' ||
@@ -147,15 +154,12 @@ export function routeOrthogonal(
     attachments.get(edge.target)!.push(edge.id + '-target')
   }
   const routes = new Map<string, Segment[]>()
-  const previous: Segment[] = selected
-    ? doc.edges
-        .filter((edge) => !selected.has(edge.id))
-        .flatMap((edge) =>
-          segments(
-            pathPoints(doc, edge.source, edge.target, edge.sourceAnchor, edge.targetAnchor, edge.vertices),
-          ),
-        )
-    : []
+  const existing = selected ? doc.edges.filter((edge) => !selected.has(edge.id)) : []
+  const existingPaths = existing.map((edge) => ({
+    edge,
+    path: segments(pathPoints(doc, edge.source, edge.target, edge.sourceAnchor, edge.targetAnchor, edge.vertices)),
+  }))
+  const previous = existingPaths.flatMap(({ path }) => path)
   let fallbacks = 0
   const edges = doc.edges
     .map((edge, index) => ({ edge, index }))
@@ -168,21 +172,33 @@ export function routeOrthogonal(
       (a, b) => priority(a.edge) - priority(b.edge) || Math.abs(span(a.edge)) - Math.abs(span(b.edge)),
     )
   }
+  if (dfd) {
+    const center = (id: string) => {
+      const node = nodes.get(id)!
+      return { x: node.x + node.width / 2, y: node.y + node.height / 2 }
+    }
+    const span = (edge: DiagramEdge) => distance(center(edge.source), center(edge.target))
+    edges.sort((a, b) => span(a.edge) - span(b.edge) || (a.edge.label ?? '').localeCompare(b.edge.label ?? '', 'zh-CN'))
+  }
   for (const { index, edge } of edges) {
     const from = nodes.get(edge.source)!,
       to = nodes.get(edge.target)!
     const fromEnds = attachments.get(from.id)!,
       toEnds = attachments.get(to.id)!
+    const fromSlot = fromEnds.indexOf(edge.id + '-source')
+    const toSlot = toEnds.indexOf(edge.id + '-target')
     const self = from === to
     const escape = state && self ? 72 : 30
+    const stagger = (slot: number, count: number) =>
+      count > 1 ? (slot % 4) * (dfd ? 10 : count > 2 ? 6 : 0) : 0
     const a = ports(
       from,
-      fromEnds.indexOf(edge.id + '-source'),
+      fromSlot,
       fromEnds.length,
-      escape,
+      escape + stagger(fromSlot, fromEnds.length),
       facingPort(from, edge),
     )
-    const b = ports(to, toEnds.indexOf(edge.id + '-target'), toEnds.length, escape, facingPort(to, edge))
+    const b = ports(to, toSlot, toEnds.length, escape + stagger(toSlot, toEnds.length), facingPort(to, edge))
     const hierarchy = edge.kind === 'generalization' || edge.kind === 'realization'
     const forward = state && to.y > from.y
     const ancestors = enclosing(edge)
@@ -197,15 +213,12 @@ export function routeOrthogonal(
         (n.kind === 'compositePart' && isCompositeConnector(edge.kind)),
     )
     const obstacles = routeBoxes.filter((n) => n !== from && n !== to)
-    const edgeChannels = (axis: 'x' | 'y', values: number[]) =>
-      avoidCrossings
-        ? [
-            ...values,
-            ...previous.flatMap(([a, b]) =>
-              Math.abs(a[axis] - b[axis]) < 0.01 ? [a[axis] - 14, a[axis] + 14] : [],
-            ),
-          ]
-        : values
+    const edgeChannels = (axis: 'x' | 'y', values: number[]) => [
+      ...values,
+      ...previous.flatMap(([a, b]) =>
+        Math.abs(a[axis] - b[axis]) < 0.01 ? [a[axis] - spacing - 2, a[axis] + spacing + 2] : [],
+      ),
+    ]
     const horizontalChannels = edgeChannels('x', columns)
     const verticalChannels = edgeChannels('y', rows)
     let best: { from: Port; to: Port; path: Point[]; score: number } | undefined
@@ -224,17 +237,19 @@ export function routeOrthogonal(
         const p = left.tip,
           q = right.tip
         const offset = ((index % 7) - 3) * 7
+        const xs = localChannels(horizontalChannels, p.x, q.x)
+        const ys = localChannels(verticalChannels, p.y, q.y)
         const trials: Point[][] = [
           ...(p.x === q.x || p.y === q.y ? [[p, q]] : []),
           [p, { x: p.x, y: q.y }, q],
           [p, { x: q.x, y: p.y }, q],
-          ...[...columns.map((x) => x + offset), p.x, q.x, (p.x + q.x) / 2].map((x) => [
+          ...[...new Set([...columns.map((x) => x + offset), ...xs, p.x, q.x, (p.x + q.x) / 2])].map((x) => [
             p,
             { x, y: p.y },
             { x, y: q.y },
             q,
           ]),
-          ...[...rows.map((y) => y + offset), p.y, q.y, (p.y + q.y) / 2].map((y) => [
+          ...[...new Set([...rows.map((y) => y + offset), ...ys, p.y, q.y, (p.y + q.y) / 2])].map((y) => [
             p,
             { x: p.x, y },
             { x: q.x, y },
@@ -242,8 +257,6 @@ export function routeOrthogonal(
           ]),
         ]
         if (avoidCrossings) {
-          const xs = localChannels(horizontalChannels, p.x, q.x)
-          const ys = localChannels(verticalChannels, p.y, q.y)
           for (const x of xs)
             for (const y of ys) {
               trials.push(
@@ -278,8 +291,8 @@ export function routeOrthogonal(
                   (n, prior) =>
                     n +
                     (avoidCrossings && crossesSegment(line, prior)
-                      ? 5000
-                      : interference(line, prior, nested) * (avoidCrossings ? 10 : 1)),
+                      ? dfd ? 36000 : 5000
+                      : interference(line, prior, spacing, dfd) * (dfd ? 6 : avoidCrossings ? 10 : 2)),
                   0,
                 ),
               0,
@@ -305,8 +318,13 @@ export function routeOrthogonal(
     previous.push(...lines)
   }
   let crowdedLabels = 0
-  const labels: Box[] = []
-  for (const edge of doc.edges) {
+  const labels = existingPaths.flatMap(({ edge, path }) => {
+    const caption = edgeCaption(edge).trim()
+    const box = caption && captionBox(edge, caption, path)
+    return box ? [box] : []
+  })
+  const captionEdges = doc.edges.toSorted((a, b) => edgeCaption(b).length - edgeCaption(a).length)
+  for (const edge of captionEdges) {
     const lines = routes.get(edge.id)
     const caption = edgeCaption(edge).trim()
     const ancestors = enclosing(edge)
@@ -317,8 +335,18 @@ export function routeOrthogonal(
             : box,
         )
       : boxes
-    if (lines && caption && !placeCaption(edge, caption, lines, captionBoxes, previous, labels))
-      crowdedLabels++
+    if (lines && caption && !placeCaption(edge, caption, lines, captionBoxes, previous, labels)) {
+      const original = edge.labelWrapWidth
+      const placed = dfd && [180, 132, 96].some((width) => {
+        edge.labelWrapWidth = Math.min(original ?? 260, width)
+        return placeCaption(edge, caption, lines, captionBoxes, previous, labels)
+      })
+      if (!placed) {
+        if (original === undefined) delete edge.labelWrapWidth
+        else edge.labelWrapWidth = original
+        crowdedLabels++
+      }
+    }
   }
   return { fallbacks, crowdedLabels }
 }
@@ -385,6 +413,48 @@ function segmentTouchesCaption([a, b]: Segment, box: Box) {
   return Math.max(0, left, top) <= Math.min(1, right, bottom)
 }
 
+export function inspectRouteCaptions(doc: Diagram, paths: ReadonlyMap<string, Point[]>, adjustId?: string) {
+  const entries = doc.edges.flatMap((edge) => {
+    const points = paths.get(edge.id)
+    if (!points) return []
+    const path = segments(points)
+    const caption = edgeCaption(edge).trim()
+    const box = caption ? captionBox(edge, caption, path) : undefined
+    return [{ edge, path, caption, box }]
+  })
+  const nodes = doc.nodes.flatMap((node) => {
+    if (node.kind === 'freehand') return []
+    const origin = worldPosition(node, doc.nodes)
+    if (node.kind === 'swimlaneGroup') {
+      let x = origin.x
+      const separators = (node.lanes ?? []).map(({ width }) => {
+        const line = { x: x - 1, y: origin.y, width: 2, height: node.height }
+        x += width
+        return line
+      })
+      return [
+        { ...origin, width: node.width, height: SWIMLANE.header },
+        ...separators,
+        { x: x - 1, y: origin.y, width: 2, height: node.height },
+      ]
+    }
+    const height = node.kind === 'boundary' ? 40 : isContainer(node) ? containerInsets(node).top : node.height
+    return [{ ...origin, width: node.width, height }]
+  })
+  const lines = entries.flatMap(({ path }) => path)
+  const conflicts = (id: string, box: Box) =>
+    nodes.some((node) => overlaps(node, box)) ||
+    entries.some(({ edge, box: other }) => edge.id !== id && other && overlaps(other, box)) ||
+    lines.some((line) => segmentTouchesCaption(line, box))
+  const selected = adjustId && entries.find(({ edge }) => edge.id === adjustId)
+  if (selected && selected.box && conflicts(selected.edge.id, selected.box)) {
+    const { edge, caption, path } = selected
+    const labels = entries.flatMap((entry) => (entry !== selected && entry.box ? [entry.box] : []))
+    if (placeCaption(edge, caption, path, nodes, lines, labels)) selected.box = captionBox(edge, caption, path)
+  }
+  return entries.flatMap(({ edge, box }) => box && conflicts(edge.id, box) ? [edge.id] : [])
+}
+
 function stateCaptionPaths(doc: Diagram) {
   return doc.edges
     .filter((edge) => edge.kind === 'transition')
@@ -396,6 +466,25 @@ function stateCaptionPaths(doc: Diagram) {
           pathPoints(doc, edge.source, edge.target, edge.sourceAnchor, edge.targetAnchor, edge.vertices),
       ),
     }))
+}
+
+export function dfdCaptionConflicts(doc: Diagram) {
+  if (doc.diagramType !== 'dfd' || doc.edges.length > 100) return []
+  const paths = doc.edges.filter((edge) => edge.kind === 'dfdFlow' && !edge.pendingRelation).map((edge) => ({
+    edge,
+    path: segments(pathPoints(doc, edge.source, edge.target, edge.sourceAnchor, edge.targetAnchor, edge.vertices)),
+  }))
+  const entries = paths.flatMap(({ edge, path }) => {
+    const caption = edgeCaption(edge).trim()
+    const box = caption && captionBox(edge, caption, path)
+    return box ? [{ id: edge.id, caption, box }] : []
+  })
+  const lines = paths.flatMap(({ path }) => path)
+  return entries.filter(({ id, box }) =>
+    doc.nodes.some((node) => overlaps(node, box)) ||
+    entries.some((other) => other.id !== id && overlaps(other.box, box)) ||
+    lines.some((line) => segmentTouchesCaption(line, box)),
+  )
 }
 
 export function stateCaptionConflicts(doc: Diagram) {
@@ -450,7 +539,7 @@ function placeCaption(
   edge: DiagramEdge,
   caption: string,
   lines: Segment[],
-  nodes: DiagramNode[],
+  nodes: Box[],
   routes: Segment[],
   labels: Box[],
 ) {
@@ -459,13 +548,14 @@ function placeCaption(
   let scanned = 0
   let best: { distance: number; offset: number; box: (typeof labels)[number]; score: number } | undefined
   const transition = edge.kind === 'transition'
+  const dfdFlow = edge.kind === 'dfdFlow'
   for (const [a, b] of lines) {
     const len = segmentLength([a, b])
     const horizontal = a.y === b.y
     const spacing = (Math.abs(b.x - a.x) * height + Math.abs(b.y - a.y) * width) / (2 * len) + 8
-    const extraOffsets = transition ? [0, 14, 28, 46, 68, 92] : [0]
+    const extraOffsets = transition ? [0, 14, 28, 46, 68, 92] : dfdFlow ? [0, 8, 16, 24, 36] : [0]
     if (len >= (horizontal ? (transition ? 36 : width + 12) : transition ? 14 : height + 12)) {
-      for (const fraction of transition ? [0.5, 0.35, 0.65, 0.2, 0.8] : [0.5, 0.35, 0.65])
+      for (const fraction of transition || dfdFlow ? [0.5, 0.35, 0.65, 0.2, 0.8] : [0.5, 0.35, 0.65])
         for (const offset of extraOffsets.flatMap((extra) => [-spacing - extra, spacing + extra])) {
           const x = a.x + (b.x - a.x) * fraction - ((b.y - a.y) / len) * offset - width / 2
           const y = a.y + (b.y - a.y) * fraction + ((b.x - a.x) / len) * offset - height / 2
@@ -476,6 +566,7 @@ function placeCaption(
           const score =
             Math.abs(at - 0.5) * 60 +
             (horizontal ? 0 : 20) +
+            (dfdFlow ? (Math.abs(offset) - spacing) * 1.6 : 0) +
             (transition
               ? (Math.abs(offset) - spacing) * 1.2 +
                 Math.max(0, (horizontal ? width : height) + 12 - len) * 0.45

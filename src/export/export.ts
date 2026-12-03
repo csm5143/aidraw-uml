@@ -1,6 +1,6 @@
 import { edgeAnnotations, edgePathLengths } from '../core/annotations'
 import { communicationDirection } from '../core/communication'
-import { compositePortLabel, nodeParts, partsSvg } from '../core/notation'
+import { compositePortLabel, nodeParts, partsSvg, type Part } from '../core/notation'
 import { edgeDiagramType, specialRoute, relationVisual, routeString } from '../core/uml'
 import { clone, worldPosition, type Diagram, type DiagramNode, type Point } from '../core/model'
 import { downloadBlob, safeFilename } from '../persistence/storage'
@@ -10,6 +10,7 @@ import { freeLinePoints } from '../core/free-lines'
 import { endpointShapes, lineDash } from '../core/stroke'
 import { actorGeometry } from '../core/contours'
 import { isNestedContainer } from '../core/containment'
+import { erCrowMarker, erCrowMarkers } from '../core/er'
 
 const escapeXml = (value: string) =>
   value.replace(
@@ -17,6 +18,9 @@ const escapeXml = (value: string) =>
     (char) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[char]!,
   )
 const markerDefinitions = [
+  ...Object.entries(erCrowMarkers).map(([id, path]) =>
+    `<marker id="${id}" viewBox="-22 -8 24 16" markerWidth="24" markerHeight="16" refX="0" refY="0" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="${path}" transform="scale(-1 1)" fill="none" stroke="#454754" stroke-width="1.2"/></marker>`,
+  ),
   ...Object.entries(endpointShapes).map(([id, shape]) => {
     const fill = shape.fill === 'stroke' ? '#454754' : shape.fill === 'background' ? '#ffffff' : 'none'
     return `<marker id="free-${id}" viewBox="-12 -7 14 14" markerWidth="14" markerHeight="14" refX="0" refY="0" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="${shape.path}" transform="scale(-1 1)" fill="${fill}" stroke="#454754" stroke-width="1.2"/></marker>`
@@ -58,12 +62,50 @@ function polylineMetrics(points: Point[]) {
   return { length, pointAt }
 }
 
+export type ExportBox = { x: number; y: number; width: number; height: number }
+export type ExportText = { cell: string; text: string; fontSize: number; box: ExportBox; node: boolean }
+export type ExportRoute = { cell: string; points: Point[]; polyline: boolean; markers: { at: 'start' | 'end'; size: number }[] }
+export type ExportLayout = { left: number; top: number; texts: ExportText[]; routes: ExportRoute[] }
+
+function textBounds(
+  lines: string[],
+  x: number,
+  y: number,
+  fontSize: number,
+  step: number,
+  anchor = 'middle',
+  halo = 0,
+): ExportBox {
+  const width = Math.max(...lines.map((line) => Array.from(line).reduce(
+    (sum, char) => sum + (/[\u0000-\u00ff]/.test(char) ? fontSize * 0.58 : fontSize), 0,
+  )))
+  const height = fontSize + step * (lines.length - 1)
+  return {
+    x: x - width * (anchor === 'start' ? 0 : anchor === 'end' ? 1 : 0.5) - halo,
+    y: y - height / 2 - halo,
+    width: width + 2 * halo,
+    height: height + 2 * halo,
+  }
+}
+
+function collectNodeText(layout: ExportLayout, node: DiagramNode, parts: Part[], x: number, y: number) {
+  for (const { tag, attrs, text } of parts) {
+    if (tag !== 'text' || !text?.trim() || attrs.opacity === 0) continue
+    const fontSize = Number(attrs.fontSize ?? node.style.fontSize)
+    const box = textBounds([text], x + Number(attrs.x), y + Number(attrs.y), fontSize, 0, String(attrs.textAnchor ?? 'start'))
+    layout.texts.push({ cell: node.id, text, fontSize, box, node: true })
+  }
+}
+
+type SvgOptions = { transparent?: boolean; paperWidthMm?: number; collectLayout?: boolean }
+
 export function renderSvg(
   doc: Diagram,
   paths: Record<string, string> = {},
-  options: { transparent?: boolean } = {},
-): { svg: string; width: number; height: number } {
+  options: SvgOptions = {},
+): { svg: string; width: number; height: number; layout?: ExportLayout } {
   if (!doc.nodes.length && !doc.edges.length) throw new Error('画布为空，请先添加图形')
+  const layout: ExportLayout | undefined = options.collectLayout ? { left: 0, top: 0, texts: [], routes: [] } : undefined
   const partPorts = new Set(doc.nodes.filter((node) => node.kind === 'compositePart').map(({ id }) => id))
   const bounds = doc.nodes.flatMap((n) => {
     const point = worldPosition(n, doc.nodes)
@@ -94,17 +136,19 @@ export function renderSvg(
       y = p.y,
       w = node.width,
       h = node.height
-    if (!['actor', 'usecase', 'boundary'].includes(node.kind))
-      return `<g data-node-id="${escapeXml(node.id)}" transform="translate(${x} ${y})">${partsSvg(
-        nodeParts(
-          node,
-          doc.nodes.some((child) => child.parentId === node.id),
-          partPorts.has(node.parentId ?? ''),
-        ),
-      )}</g>`
+    if (!['actor', 'usecase', 'boundary'].includes(node.kind)) {
+      const parts = nodeParts(node, doc.nodes.some((child) => child.parentId === node.id), partPorts.has(node.parentId ?? ''))
+      if (layout) collectNodeText(layout, node, parts, x, y)
+      return `<g data-node-id="${escapeXml(node.id)}" transform="translate(${x} ${y})">${partsSvg(parts)}</g>`
+    }
     const labelW = node.kind === 'actor' ? w + 35 : w - 20
     const labelH = wrapLabel(node.label, labelW, node.style.fontSize).length * node.style.fontSize * 1.35
     const labelY = y + (node.kind === 'actor' ? h - 12 : node.kind === 'boundary' ? 24 : h / 2)
+    if (layout && node.label.trim() && node.style.opacity !== 0) {
+      const fontSize = node.style.fontSize
+      const box = textBounds(wrapLabel(node.label, labelW, fontSize), x + w / 2, labelY, fontSize, fontSize * 1.35)
+      layout.texts.push({ cell: node.id, text: node.label, fontSize, box, node: true })
+    }
     left = Math.min(left, x + w / 2 - labelW / 2 - 24)
     right = Math.max(right, x + w / 2 + labelW / 2 + 24)
     top = Math.min(top, labelY - labelH / 2 - 24)
@@ -162,9 +206,11 @@ export function renderSvg(
       (edge.routing === 'curve' && !edge.vertices.length
         ? `M ${first.x} ${first.y} C ${controlX} ${first.y} ${controlX} ${last.y} ${last.x} ${last.y}`
         : routeString(linePoints))
+    const routeVertices: Point[] = []
     for (const point of d.matchAll(/[ML]\s*(-?[\d.]+)[ ,]+(-?[\d.]+)/g)) {
       const x = Number(point[1]),
         y = Number(point[2])
+      if (layout) routeVertices.push({ x, y })
       left = Math.min(left, x - 24)
       top = Math.min(top, y - 24)
       right = Math.max(right, x + 24)
@@ -173,7 +219,12 @@ export function renderSvg(
     const v = relationVisual(edge)
     const pattern = edge.lineStyle ? lineDash(edge.lineStyle.pattern) : v.dashed ? '5 4' : undefined
     const dash = pattern ? ` stroke-dasharray="${pattern}"` : ''
-    const marker = edge.lineStyle
+    const marker = edge.kind === 'erForeignKey'
+      ? (['source', 'target'] as const).map((end) => {
+          const id = erCrowMarker(edge[`${end}Multiplicity`])
+          return id ? ` marker-${end === 'source' ? 'start' : 'end'}="url(#${markerId(id)})"` : ''
+        }).join('')
+      : edge.lineStyle
       ? (['start', 'end'] as const)
           .map((side) =>
             edge.lineStyle![side] === 'none'
@@ -191,11 +242,23 @@ export function renderSvg(
     const { length, pointAt } = pathElement?.getTotalLength
       ? { length: pathElement.getTotalLength(), pointAt: (at: number) => pathElement.getPointAtLength(at) }
       : polylineMetrics(linePoints)
+    if (layout && opacity !== 0) {
+      const samples = Math.min(200, Math.max(1, Math.ceil(length / 8)))
+      const polyline = /^[ML\s,\d.e+-]+$/iu.test(d) && routeVertices.length > 1
+      const points = polyline ? routeVertices :
+        pathElement ? Array.from({ length: samples + 1 }, (_, i) => pointAt(length * i / samples)) :
+          linePoints
+      const markers = [...marker.matchAll(/marker-(start|end)="url\(#([^"]+)\)"/g)].map(([, at, id]) => ({
+        at: at as 'start' | 'end',
+        size: id.startsWith('er-') ? 20 : id.startsWith('diamond') ? 14 : id.startsWith('generalization') || id.startsWith('free-') ? 11 : 8,
+      }))
+      layout.routes.push({ cell: edge.id, points, polyline, markers })
+    }
     const ends =
-      edgeDiagramType(doc, edge) === 'class' && edge.routing !== 'orthogonal'
+      ['class', 'er'].includes(edgeDiagramType(doc, edge)) && edge.routing !== 'orthogonal'
         ? edgePathLengths(linePoints)
         : undefined
-    const label = edgeAnnotations(edge, length, ends, communicationDirection(doc, edge, linePoints))
+    const label = edgeAnnotations(edge, length, ends, communicationDirection(doc, edge, linePoints), options.paperWidthMm !== undefined)
       .map((annotation) => {
         const at = length * annotation.distance
         const p = pointAt(at),
@@ -209,6 +272,8 @@ export function renderSvg(
         const lines = wrapLabel(annotation.text, annotation.width, fontSize),
           half = annotation.width / 2 + 12,
           height = lines.length * step
+        if (layout && annotation.text.trim() && opacity !== 0)
+          layout.texts.push({ cell: edge.id, text: annotation.text, fontSize, box: textBounds(lines, x, y, fontSize, step, 'middle', 2), node: false })
         left = Math.min(left, x - half)
         right = Math.max(right, x + half)
         top = Math.min(top, y - height / 2 - 12)
@@ -225,8 +290,13 @@ export function renderSvg(
   ).length
   const width = Math.ceil(right - left),
     height = Math.ceil(bottom - top)
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${left} ${top} ${width} ${height}" font-family="Microsoft YaHei, PingFang SC, sans-serif"><defs>${markerDefinitions.join('')}${[...coloredMarkers.values()].join('')}</defs>${options.transparent ? '' : `<rect x="${left}" y="${top}" width="${width}" height="${height}" fill="#ffffff"/>`}${shapes.slice(0, boundaryCount).join('')}${edges.join('')}${shapes.slice(boundaryCount).join('')}</svg>`
-  return { svg, width, height }
+  const mm = options.paperWidthMm
+  if (mm !== undefined && (!Number.isFinite(mm) || mm <= 0)) throw Error('请输入有效的 SVG 正文宽度')
+  const physicalWidth = mm === undefined ? width : `${mm}mm`
+  const physicalHeight = mm === undefined ? height : `${Number((mm * height / width).toFixed(6))}mm`
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${physicalWidth}" height="${physicalHeight}" viewBox="${left} ${top} ${width} ${height}" font-family="Microsoft YaHei, PingFang SC, sans-serif"><defs>${markerDefinitions.join('')}${[...coloredMarkers.values()].join('')}</defs>${options.transparent ? '' : `<rect x="${left}" y="${top}" width="${width}" height="${height}" fill="#ffffff"/>`}${shapes.slice(0, boundaryCount).join('')}${edges.join('')}${shapes.slice(boundaryCount).join('')}</svg>`
+  if (layout) Object.assign(layout, { left, top })
+  return { svg, width, height, layout }
 }
 
 export function requirePaths(doc: Diagram, paths: Record<string, string>) {
@@ -240,7 +310,7 @@ export function requirePaths(doc: Diagram, paths: Record<string, string>) {
 export function exportSvg(
   doc: Diagram,
   paths: Record<string, string>,
-  options: { transparent?: boolean } = {},
+  options: Pick<SvgOptions, 'transparent' | 'paperWidthMm'> = {},
 ) {
   requirePaths(doc, paths)
   const { svg } = renderSvg(doc, paths, options)

@@ -31,6 +31,8 @@ import {
 import { nodeParts, partsSvg, type Part } from '../core/notation'
 import { freeLinePoints, freeLinePresets, type FreeLineStyle, type PaletteLine } from '../core/free-lines'
 import { endpointShapes, lineDash } from '../core/stroke'
+import { erCrowMarker, erCrowMarkers } from '../core/er'
+import { dfdNotationIn } from '../core/dfd'
 import { Graph, Selection, Transform, Snapline, type Cell, type Node, type Edge } from '@antv/x6'
 import { EditorEngine } from '../core/editor'
 import {
@@ -258,6 +260,10 @@ function edgeAttrs(kind: RelationKind, data?: DiagramEdge, themed = false) {
     : v.filled
       ? { name: 'block', width: 8, height: 7, fill: stroke }
       : { name: 'block', open: true, width: 8, height: 7, fill: 'none' }
+  const crow = (value?: string) => {
+    const marker = e.kind === 'erForeignKey' && erCrowMarker(value)
+    return marker ? { tagName: 'path', d: erCrowMarkers[marker], fill: 'none', stroke, strokeWidth: 1.2 } : null
+  }
   return {
     line: {
       class: 'aidraw-edge-ink',
@@ -267,8 +273,8 @@ function edgeAttrs(kind: RelationKind, data?: DiagramEdge, themed = false) {
       strokeDasharray: v.dashed ? '5 4' : null,
       markerStart: 'none',
       markerEnd: 'none',
-      sourceMarker: v.diamond && v.whole === 'source' ? diamond : null,
-      targetMarker: v.diamond ? (v.whole === 'target' ? diamond : null) : v.none ? null : arrow,
+      sourceMarker: v.diamond && v.whole === 'source' ? diamond : crow(e.sourceMultiplicity),
+      targetMarker: v.diamond ? (v.whole === 'target' ? diamond : null) : v.none ? crow(e.targetMultiplicity) : arrow,
     },
   }
 }
@@ -1370,6 +1376,7 @@ export class CanvasAdapter {
           node.setData({
             kind: n.kind,
             locked: n.locked,
+            dfdNotation: n.dfdNotation,
             ...(n.kind === 'package' && {
               label: n.label,
               style: { fontSize: n.style.fontSize },
@@ -1402,7 +1409,7 @@ export class CanvasAdapter {
                 ? freeLinePoints(doc, e)
                 : (route ?? pathPoints(doc, e.source, e.target, e.sourceAnchor, e.targetAnchor, e.vertices))
             messageDirection = communicationDirection(doc, e, points)
-            if (edgeDiagramType(doc, e) === 'class' && e.routing !== 'orthogonal')
+            if (['class', 'er'].includes(edgeDiagramType(doc, e)) && e.routing !== 'orthogonal')
               lengths = edgePathLengths(points)
             const endpoint = (key: 'source' | 'target') => {
               const point = e[`${key}Point`]
@@ -1724,7 +1731,7 @@ export class CanvasAdapter {
     if (this.busy || this.active) return
     if (this.palettePreview?.node.kind !== kind) {
       this.clearPalettePreview()
-      const node = makeNode(kind, { x: 0, y: 0 })
+      const node = makeNode(kind, { x: 0, y: 0 }, dfdNotationIn(this.engine.getSnapshot().document))
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
       svg.setAttribute('class', 'canvas-drop-preview')
       svg.setAttribute('aria-hidden', 'true')
@@ -1807,7 +1814,9 @@ export class CanvasAdapter {
   }
   addNode(kind: NodeKind, clientPoint?: Point, paletteType?: DiagramType) {
     const size =
-      this.palettePreview?.node.kind === kind ? this.palettePreview.node : makeNode(kind, { x: 0, y: 0 })
+      this.palettePreview?.node.kind === kind
+        ? this.palettePreview.node
+        : makeNode(kind, { x: 0, y: 0 }, dfdNotationIn(this.engine.getSnapshot().document))
     this.engine.addNode(kind, this.palettePosition(size, clientPoint), paletteType, !clientPoint)
   }
   addPaletteLine(line: PaletteLine, clientPoint?: Point) {

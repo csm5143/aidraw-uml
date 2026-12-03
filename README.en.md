@@ -2,7 +2,7 @@
 
 <h1 align="center">AIdraw Studio</h1>
 
-<p align="center"><strong>Turn coursework requirements into editable UML diagrams</strong><br>Start with a prompt or attachment, refine it in chat, and edit on the canvas.</p>
+<p align="center"><strong>Turn coursework requirements into editable UML, E-R, and data flow diagrams</strong><br>Start with a prompt or attachment, review and revise in chat, and edit on the canvas.</p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
@@ -43,6 +43,12 @@ Open **设置 → 模型** (Settings → Model) and enter a Chat Completions-com
 
 To reconnect a line, select it on the canvas and describe the new source or target. To draft a set from the same material, start with `请生成一整套 UML 图` (generate a complete UML diagram set), then list the required diagram types and what each should cover. Review the previews and save them as a group.
 
+### v0.23.0-alpha.1 preview
+
+- **Review and edit in the same chat.** Review the entire drawing or a selection. Locate findings on the canvas and preview supported suggestions. AIdraw checks the diagram version before applying an edit, and you can undo it afterward. Sequence edits can target messages and branches. State machine edits can update transition triggers, guards, and effects.
+- **Split diagrams or narrow the scope.** Break down a data flow diagram by process and check each child diagram against the parent inputs and outputs. Preview an E-R relationship overview and separate attribute sheets. If generation exceeds the diagram limit, ask for a split plan or specify the core scope for the current turn.
+- **Manage rules and repair drafts.** View, correct, or withdraw remembered rules in the Rules and Memory panel. When a state machine or DFD draft has an error in a supported field, AIdraw can ask the model to patch that field and validate the result again.
+
 <details>
 <summary>Read the screenshot prompt in English</summary>
 
@@ -57,6 +63,8 @@ You can also copy <a href=".env.example"><code>.env.example</code></a> to <code>
 
 Diagrams and chats are stored in your browser. When you use AI, relevant messages, attachments, and diagram context may be sent to the model provider you configure. The local AI endpoint is available with <code>npm run dev</code> or, after a build, with <code>npm run preview</code>.
 
+Local diagnostics record the diagram type, attempt outcomes, error codes, elapsed time, and token counts reported by the provider. Use <code>npm run ai:stats</code> to summarize them. The summary counts successful repairs separately from clarification and local fallback.
+
 </details>
 
 ## Diagram types
@@ -64,6 +72,7 @@ Diagrams and chats are stored in your browser. When you use AI, relevant message
 - **Structural** — Class, object, component, composite structure, deployment, package, and profile
 - **Behavioral** — Use case, activity, and state machine
 - **Interaction** — Sequence and communication
+- **Data modeling and analysis** — Chen and crow's-foot E-R diagrams, and layered data flow diagrams (DFDs)
 
 All listed diagram types can be drawn by hand or drafted with AI. AIdraw is a preview release focused on common coursework workflows.
 
@@ -71,7 +80,7 @@ All listed diagram types can be drawn by hand or drafted with AI. AIdraw is a pr
 
 - **Canvas editing** — Draw and reconnect lines, align and distribute shapes, add freehand annotations, and undo or redo edits.
 - **Diagram management** — Work across tabs and keep drafts and templates in your local diagram library.
-- **Export** — Use PNG or SVG in a report, save an editable `.aidraw.json` file, or back up multiple diagrams in an `.aidraw-project.json` file.
+- **Export** — Export PNG or SVG, with report formatting options for SVG. Save one editable drawing as `.aidraw.json` or back up a set as `.aidraw-project.json`.
 
 ## Development
 

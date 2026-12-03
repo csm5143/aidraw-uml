@@ -12,6 +12,8 @@ import {
 } from './model'
 import { hasAncestor, isNestedContainer } from './containment'
 import { edgeDiagramType } from './uml'
+import { inspectDfd, inspectDfdParent, isDfdBubble } from './dfd'
+import { dfdCaptionConflicts } from './orthogonal-layout'
 
 function hitsEllipse(
   a: { x: number; y: number },
@@ -57,7 +59,7 @@ export function crossesNode(doc: Diagram, edge: DiagramEdge, actualRoute?: Point
     for (let i = 1; i < points.length; i++) {
       const a = points[i - 1],
         b = points[i]
-      if (n.kind === 'usecase' || n.kind === 'ellipse' || n.kind === 'circle') {
+      if (n.kind === 'usecase' || n.kind === 'ellipse' || n.kind === 'circle' || n.kind === 'erAttribute' || isDfdBubble(n)) {
         const rx = n.width / 2,
           ry = n.height / 2
         if (hitsEllipse(a, b, { x: p.x + rx, y: p.y + ry }, rx + 4, ry + 4)) return true
@@ -84,10 +86,16 @@ export function crossesNode(doc: Diagram, edge: DiagramEdge, actualRoute?: Point
   return false
 }
 
-export function inspectDrawing(doc: Diagram): Issue[] {
+export function inspectDrawing(doc: Diagram, parent?: Diagram | null): Issue[] {
+  const parentIssue = parent !== undefined ? inspectDfdParent(doc, parent) : undefined
+  const dfdIssues = inspectDfd(doc)
   const issues = [
     ...inspectDiagram(doc).map((issue) => ({ ...issue, code: 'drawing.basic', ids: [issue.id] })),
     ...inspectUml(doc),
+    ...(parent && doc.dfdContext?.parentDiagramId === parent.id
+      ? dfdIssues.filter(({ code }) => code !== 'dfd.unbalanced')
+      : dfdIssues),
+    ...(parentIssue ? [parentIssue] : []),
   ]
   if (doc.diagramType === 'sequence') return issues
   const cost = doc.nodes.length * doc.edges.reduce((sum, edge) => sum + edge.vertices.length + 1, 0)
@@ -107,5 +115,7 @@ export function inspectDrawing(doc: Diagram): Issue[] {
         severity: 'info',
         message: '连线可能经过其他图形，请定位后核对路径',
       })
+  for (const { id, caption } of dfdCaptionConflicts(doc))
+    issues.push({ id, code: 'dfd.crowded-caption', severity: 'info', message: `数据流名称「${caption}」与图形、标签或走线太近。` })
   return issues
 }

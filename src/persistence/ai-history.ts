@@ -8,6 +8,12 @@ import type { AiMemory } from '../generation/ai-memory'
 import type { Diagram } from '../core/model'
 import type { AiCollectionBatch } from '../generation/ai-collection'
 import type { CrossDiagramRow } from '../generation/ai-cross-review'
+import type { DfdFlowReview } from '../generation/dfd-review'
+import type { CritiqueRecord } from '../generation/ai-critique'
+import type { DiagramSplitPlan } from '../generation/diagram-split'
+import type { RuleRevision } from '../generation/ai-memory'
+import type { DfdContext } from '../core/dfd'
+import type { ChatDiagram } from '../generation/ai-chat-target'
 
 export type AiSinglePreview = { turnId: number } & (
   | { mode: 'generate'; candidate: Candidate; kind: AiDiagramKind; coverageWarnings?: string[] }
@@ -46,7 +52,12 @@ export type AiTurn = {
   question?: boolean
   newDrawing?: boolean
   collectionQuestion?: boolean
+  splitPlanning?: boolean
   deliveryCollectionId?: string
+  approvedDfdReview?: DfdFlowReview
+  critique?: CritiqueRecord
+  split?: DiagramSplitPlan
+  dfdSplitContext?: DfdContext
 }
 
 export type AiConversation = {
@@ -60,8 +71,12 @@ export type AiConversation = {
   preview?: AiSinglePreview
   crossPreview?: AiCrossPreview
   collectionBatch?: AiCollectionBatch
+  dfdReview?: { turnId: number; draft: DfdFlowReview }
   memory?: AiMemory
   retryMemoryAfter?: number
+  ruleRevisions?: RuleRevision[]
+  memoryNeedsRefresh?: boolean
+  targetChoice?: { prompt: string; diagrams: ChatDiagram[] }
 }
 
 export function emptyAiConversation(): AiConversation {

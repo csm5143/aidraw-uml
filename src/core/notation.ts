@@ -6,6 +6,8 @@ import { lineDash } from './stroke'
 import { inkNodePoints, inkPath } from './freehand'
 import { packageContentHeight, packageTabHeight, packageTabWidth, packageTabLabel } from './package-notation'
 import { profileAttributeText, profileConstraintLabel } from './profile'
+import { erKeyNames } from './er'
+import { isDfdBubble, isParallelDfdStore } from './dfd'
 import {
   DEPLOY_DEPTH,
   deploymentHeader,
@@ -48,6 +50,16 @@ export function memberText(
 }
 export function instanceTitle(n: DiagramNode) {
   return n.instance?.className ? `${n.label ? `${n.label} ` : ''}: ${n.instance.className}` : n.label || ':'
+}
+
+export function erColumnText(column: NonNullable<DiagramNode['erColumns']>[number]) {
+  const key = erKeyNames[column.key ?? 'none']
+  return `${key ? key + '  ' : ''}${column.name}${column.dataType ? '  ' + column.dataType : ''}`
+}
+
+function erTableLines(node: DiagramNode) {
+  return [node.label, node.erModule || '', ...(node.erColumns ?? []).map(erColumnText)]
+    .map((text) => text ? wrapLabel(text, node.width - 24, node.style.fontSize).length : 0)
 }
 export function nodeParts(n: DiagramNode, containsItems = false, portInward = false): Part[] {
   if (n.ink) {
@@ -134,6 +146,85 @@ function notationParts(n: DiagramNode, containsItems: boolean, portInward: boole
       tag: 'ellipse',
       attrs: { cx: w / 2, cy: h / 2, rx: w / 2 - r, ry: h / 2 - r, ...base, ...extra },
     })
+  if (n.kind === 'dfdExternal' || n.kind === 'dfdProcess' || n.kind === 'dfdStore') {
+    const code = n.dfdNumber
+    if (isDfdBubble(n)) {
+      circle(0)
+      const width = w * 0.78
+      const lines = wrapLabel(n.label, width, f).length
+      const step = f * 1.4
+      const top = h / 2 - ((lines - 1 + Number(!!code)) * step) / 2
+      if (code) txt(code, w / 2, top, width, { textAnchor: 'middle' })
+      txt(n.label, w / 2, top + (code ? step : 0), width, { textAnchor: 'middle' })
+    } else if (n.kind === 'dfdProcess') {
+      rect(0, 0, w, h, { rx: 12 })
+      const compact = n.dfdNotation === 'coursework'
+      const header = code && !compact ? Math.min(h / 2, f + 14) : 0
+      const lines = wrapLabel(n.label, w - 24, f).length
+      const top = h / 2 - ((lines - 1 + Number(!!code)) * f * 1.4) / 2
+      if (code) {
+        if (header) path(`M0 ${header}H${w}`, { fill: 'none' })
+        txt(code, w / 2, compact ? top : header / 2, w - 20, { textAnchor: 'middle' })
+      }
+      const y = compact && code ? top + f * 1.4 : (h + header) / 2 - (lines - 1) * f * 0.7
+      txt(n.label, w / 2, y, w - 24, { textAnchor: 'middle' })
+    } else if (isParallelDfdStore(n)) {
+      rect(0, 0, w, h, { stroke: 'none' })
+      path(`M0 0H${w}M0 ${h}H${w}`, { fill: 'none' })
+      const label = code ? `${code}　${n.label}` : n.label
+      const lines = wrapLabel(label, w - 20, f).length
+      txt(label, w / 2, h / 2 - (lines - 1) * f * 0.7, w - 20, { textAnchor: 'middle' })
+    } else if (n.kind === 'dfdStore') {
+      rect(0, 0, w, h, { stroke: 'none' })
+      path(`M${w} 0H0V${h}H${w}`, { fill: 'none' })
+      const divider = code ? Math.min(w * 0.36, Math.max(42, code.length * f * 0.72 + 16)) : 0
+      if (code) {
+        path(`M${divider} 0V${h}`, { fill: 'none' })
+        txt(code, divider / 2, h / 2, divider - 8, { textAnchor: 'middle' })
+      }
+      const lines = wrapLabel(n.label, w - divider - 18, f).length
+      txt(n.label, (w + divider) / 2, h / 2 - (lines - 1) * f * 0.7, w - divider - 18, { textAnchor: 'middle' })
+    } else {
+      rect(0, 0, w, h)
+      const lines = wrapLabel(n.label, w - 24, f).length
+      const center = n.dfdBoundaryProcess ? h / 2 + f * 0.7 : h / 2
+      if (n.dfdBoundaryProcess) txt('父图加工', w / 2, center - lines * f * 0.7 - f * 0.7, w - 24, { textAnchor: 'middle', fontSize: f - 2 })
+      txt(n.label, w / 2, center - (lines - 1) * f * 0.7, w - 24, { textAnchor: 'middle' })
+    }
+    return parts
+  }
+  if (n.kind === 'erTable') {
+    const [titleLines, moduleLines, ...columnLines] = erTableLines(n)
+    const line = f * 1.4
+    rect(0, 0, w, h)
+    txt(n.label, w / 2, 14, w - 24, { textAnchor: 'middle', fontWeight: 700 })
+    if (n.erModule) txt(n.erModule, w / 2, 14 + titleLines * line, w - 24, { textAnchor: 'middle' })
+    let y = 14 + (titleLines + moduleLines) * line
+    if (n.erColumns?.length) path(`M0 ${y - 3}H${w}`, { fill: 'none' })
+    y += 11
+    n.erColumns?.forEach((column, index) => {
+      txt(erColumnText(column), 12, y, w - 24)
+      y += columnLines[index] * line
+    })
+    return parts
+  }
+  if (n.kind === 'erEntity' || n.kind === 'erAttribute' || n.kind === 'erRelationship') {
+    if (n.kind === 'erAttribute') circle(0)
+    else if (n.kind === 'erRelationship') path(`M${w / 2} 0 L${w} ${h / 2} L${w / 2} ${h} L0 ${h / 2}Z`)
+    else rect(0, 0, w, h)
+    const label = n.kind === 'erAttribute' && n.erKey === 'fk' ? `FK  ${n.label}` : n.label
+    const labelWidth = w * (n.kind === 'erRelationship' ? 0.55 : n.kind === 'erAttribute' ? 0.75 : 0.86)
+    const lines = wrapLabel(label, labelWidth, f).length
+    const module = n.kind === 'erEntity' && n.erModule
+    const moduleLines = module ? wrapLabel(module, labelWidth, f).length : 0
+    const y = h / 2 - (lines + moduleLines - 1) * f * 0.7
+    txt(label, w / 2, y, labelWidth, {
+      textAnchor: 'middle',
+      ...(n.erKey === 'pk' || n.erKey === 'pk-fk' ? { textDecoration: 'underline' } : {}),
+    })
+    if (module) txt(module, w / 2, y + lines * f * 1.4, labelWidth, { textAnchor: 'middle' })
+    return parts
+  }
   if (n.kind === 'text') {
     txt(n.label, 5, f / 2 + 4, w - 10)
     return parts
@@ -412,6 +503,8 @@ function notationParts(n: DiagramNode, containsItems: boolean, portInward: boole
   return parts
 }
 export function contentSize(n: DiagramNode) {
+  if (n.kind === 'erTable')
+    return { width: n.width, height: Math.ceil(Math.max(58, 36 + erTableLines(n).reduce((a, b) => a + b, 0) * n.style.fontSize * 1.4)) }
   if (n.kind === 'compositePart' || n.kind === 'compositeFrame') {
     const text = n.partType ? `${n.label} : ${n.partType}` : n.label
     const lines = wrapLabel(text, n.width - (n.kind === 'compositeFrame' ? 28 : 20), n.style.fontSize).length

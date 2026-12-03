@@ -1,9 +1,11 @@
 import { ArrowDownToLine, ChevronDown, ImageIcon, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import type { Diagram } from '../core/model'
-import { renderSvg, exportSvg, exportPng, requirePaths } from '../export/export'
+import { renderSvg, exportSvg, exportPng, requirePaths, type ExportLayout } from '../export/export'
 import { selectionDocument } from '../export/selection'
 import type { ExportPreferences } from '../persistence/preferences'
+import { improvePaper, inspectPaper, type PaperIssue } from '../export/paper-export'
+import { PaperExportImage, PaperExportOptions } from './PaperExportOptions'
 export function ExportDialog({
   snapshot,
   defaults,
@@ -24,40 +26,79 @@ export function ExportDialog({
     [result, setResult] = useState<{ text: string; error?: boolean } | null>(null),
     [busy, setBusy] = useState(false),
     [closing, setClosing] = useState(false)
+  const [paper, setPaper] = useState(false)
+  const [paperWidth, setPaperWidth] = useState('160')
+  const [minimum, setMinimum] = useState('8')
+  const [located, setLocated] = useState<PaperIssue>()
+  const [repair, setRepair] = useState<{
+    source: Diagram
+    width: string
+    minimum: string
+    result: ReturnType<typeof improvePaper>
+  }>()
   const root = useRef<HTMLDivElement>(null)
   const pressedBackdrop = useRef(false)
   const disabled = busy || closing
+  const paperSettings = useMemo(() => {
+    const widthMm = Number(paperWidth),
+      minPt = Number(minimum)
+    return paper && widthMm >= 10 && widthMm <= 1000 && minPt >= 4 && minPt <= 36
+      ? { widthMm, minPt }
+      : undefined
+  }, [paper, paperWidth, minimum])
+  const source = useMemo(() => {
+    const selected =
+      scope === 'all' ? snapshot.document : selectionDocument(snapshot.document, snapshot.selection)
+    return includeInk
+      ? selected
+      : { ...selected, nodes: selected.nodes.filter((node) => node.kind !== 'freehand') }
+  }, [snapshot, scope, includeInk])
+  const activeRepair =
+    paper && repair?.source === source && repair.width === paperWidth && repair.minimum === minimum
+      ? repair.result
+      : undefined
+  const exportPaths = activeRepair?.paths ?? snapshot.paths
   const rendered = useMemo<{
     doc?: Diagram
     svg?: string
     width?: number
     height?: number
+    layout?: ExportLayout
     empty?: string
     error: string
   }>(() => {
     try {
-      const source =
-        scope === 'all' ? snapshot.document : selectionDocument(snapshot.document, snapshot.selection)
-      const doc = includeInk
-        ? source
-        : { ...source, nodes: source.nodes.filter((node) => node.kind !== 'freehand') }
+      const doc = activeRepair?.document ?? source
       if (!doc.nodes.length && !doc.edges.length) {
         return {
           empty:
             scope === 'selection'
               ? '选区没有可导出的内容'
-              : source.nodes.length
+              : snapshot.document.nodes.length
                 ? '没有可导出的内容'
                 : '画布为空',
           error: '',
         }
       }
-      requirePaths(doc, snapshot.paths)
-      return { doc, ...renderSvg(doc, snapshot.paths, { transparent }), error: '' }
+      requirePaths(doc, exportPaths)
+      const svg = renderSvg(doc, exportPaths, {
+        transparent,
+        collectLayout: !!paperSettings,
+        paperWidthMm: paperSettings?.widthMm,
+      })
+      return { doc, ...svg, error: '' }
     } catch (e) {
       return { error: e instanceof Error ? e.message : '导出预览失败' }
     }
-  }, [snapshot, scope, transparent, includeInk])
+  }, [snapshot, source, scope, transparent, paperSettings, activeRepair, exportPaths])
+  const paperReport = useMemo(() => {
+    if (!paperSettings || !rendered.doc || !rendered.layout || rendered.width === undefined) return
+    return inspectPaper(rendered.doc, rendered.layout, rendered.width, paperSettings)
+  }, [rendered, paperSettings])
+  const activeIssue =
+    located && (paperReport?.small.includes(located) || paperReport?.crowding.includes(located))
+      ? located
+      : undefined
   useEffect(() => {
     if (!rendered.svg) {
       setUrl('')
@@ -123,9 +164,9 @@ export function ExportDialog({
           if (e.key === 'Tab') {
             const es = [
               ...root.current!.querySelectorAll<HTMLElement>(
-                'button:not(:disabled),select,input:not(:disabled)',
+                'button:not(:disabled),select:not(:disabled),input:not(:disabled),summary',
               ),
-            ]
+            ].filter((item) => item.getClientRects().length)
             if (!es.length) {
               e.preventDefault()
             } else if (
@@ -169,7 +210,14 @@ export function ExportDialog({
           <label className="export-select">
             格式
             <span>
-              <select disabled={disabled} value={format} onChange={(e) => setFormat(e.target.value)}>
+              <select
+                disabled={disabled}
+                value={format}
+                onChange={(e) => {
+                  setFormat(e.target.value)
+                  if (e.target.value !== 'svg') setPaper(false)
+                }}
+              >
                 <option value="png">PNG 图片</option>
                 <option value="svg">SVG 矢量图</option>
               </select>
@@ -211,14 +259,92 @@ export function ExportDialog({
               包含自由笔迹
             </label>
           )}
+          <label className="export-toggle">
+            <input
+              type="checkbox"
+              role="switch"
+              checked={paper}
+              disabled={disabled}
+              onChange={(event) => {
+                setPaper(event.target.checked)
+                setLocated(undefined)
+                setRepair(undefined)
+                if (event.target.checked) setFormat('svg')
+              }}
+            />
+            论文排版
+          </label>
         </div>
+        {paper && (
+          <PaperExportOptions
+            width={paperWidth}
+            minimum={minimum}
+            valid={!!paperSettings}
+            disabled={disabled}
+            height={
+              paperSettings && rendered.width && rendered.height
+                ? (paperSettings.widthMm * rendered.height) / rendered.width
+                : undefined
+            }
+            report={paperReport}
+            adjusted={activeRepair?.adjusted}
+            active={activeIssue}
+            onWidth={(width) => {
+              setPaperWidth(width)
+              setLocated(undefined)
+              setRepair(undefined)
+              setResult(null)
+            }}
+            onMinimum={(minimum) => {
+              setMinimum(minimum)
+              setLocated(undefined)
+              setRepair(undefined)
+              setResult(null)
+            }}
+            onLocate={setLocated}
+            onReset={() => {
+              setRepair(undefined)
+              setLocated(undefined)
+              setResult(null)
+            }}
+            onRepair={async () => {
+              if (!paperSettings) return
+              setBusy(true)
+              setResult(null)
+              try {
+                await new Promise((resolve) => setTimeout(resolve, 0))
+                const result = improvePaper(source, snapshot.paths, paperSettings)
+                setRepair({ source, width: paperWidth, minimum, result })
+                setLocated(undefined)
+              } catch (failure) {
+                setResult({ error: true, text: failure instanceof Error ? failure.message : '排版优化失败' })
+              } finally {
+                setBusy(false)
+              }
+            }}
+          />
+        )}
         <div
           className="export-image-preview"
           data-empty={!rendered.svg || undefined}
           data-transparent={(!!rendered.svg && transparent) || undefined}
         >
           {rendered.svg ? (
-            url && <img src={url} alt="报告插图预览" />
+            url &&
+            (rendered.layout && rendered.width !== undefined && rendered.height !== undefined ? (
+              <PaperExportImage
+                url={url}
+                issue={activeIssue}
+                page={{
+                  x: rendered.layout.left,
+                  y: rendered.layout.top,
+                  width: rendered.width,
+                  height: rendered.height,
+                }}
+              />
+            ) : (
+              <img src={url} alt="报告插图预览" />
+            ))
           ) : (
             <div className="export-preview-placeholder" role="status">
               <ImageIcon size={25} strokeWidth={1.5} aria-hidden="true" />
@@ -228,7 +354,7 @@ export function ExportDialog({
         </div>
         <footer>
           <div className="export-footer-details">
-            {rendered.width !== undefined && rendered.height !== undefined && (
+            {!paper && rendered.width !== undefined && rendered.height !== undefined && (
               <span>
                 {Math.ceil(rendered.width * multiplier)} × {Math.ceil(rendered.height * multiplier)} px
               </span>
@@ -240,14 +366,15 @@ export function ExportDialog({
           <button
             type="button"
             className="button primary export-download"
-            disabled={disabled || !rendered.doc || tooLarge}
+            disabled={disabled || !rendered.doc || tooLarge || (paper && !paperSettings)}
             onClick={async () => {
               if (!rendered.doc) return
               setBusy(true)
               setResult(null)
               try {
-                if (format === 'svg') exportSvg(rendered.doc, snapshot.paths, { transparent })
-                else await exportPng(rendered.doc, snapshot.paths, { transparent, scale })
+                if (format === 'svg')
+                  exportSvg(rendered.doc, exportPaths, { transparent, paperWidthMm: paperSettings?.widthMm })
+                else await exportPng(rendered.doc, exportPaths, { transparent, scale })
                 setResult({ text: '文件已生成' })
               } catch (e) {
                 setResult({ text: e instanceof Error ? e.message : '导出失败', error: true })

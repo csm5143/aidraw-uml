@@ -5,8 +5,11 @@ import { selectAiHistory } from './ai-chat-context'
 import {
   aiMemoryBatchSchema,
   aiMemorySchema,
+  applyMemoryChanges,
+  filterRuleHistory,
   planMemoryBatch,
   remapMemoryScope,
+  remapRuleScope,
   selectAiMemories,
   type AiMemory,
 } from './ai-memory'
@@ -17,6 +20,75 @@ const complete = (content: object) =>
 const reply = { action: 'reply', message: '已核对流程。' }
 
 describe('AI memory', () => {
+  it('does not send withdrawn corrections for compaction after a drawing is saved', async () => {
+    const text = '未通过验收时关闭工单'
+    const sorted: AiTurn[] = [
+      { id: 3, role: 'user', scopeId: 'saved', text: `已纠正规则：${text}` },
+      { id: 4, role: 'user', scopeId: 'other', text: `已纠正规则：${text}` },
+      { id: 5, role: 'user', scopeId: 'saved', text: '已撤回一条规则。' },
+      { id: 6, role: 'user', scopeId: 'saved', text: `已纠正规则：${text}` },
+    ]
+    const retiredRules = remapRuleScope([{ scopeId: 'preview', retired: text, sourceTurnId: 2 }], 'preview', 'saved')
+    expect(filterRuleHistory(sorted, retiredRules)).toEqual(sorted.slice(1, 3))
+    const answer = await generateWithAi({
+      mode: 'chat', prompt: '看下报修进度', attachments: [], retiredRules,
+      history: [{ id: 3, role: 'user', text: sorted[0].text }],
+      memoryContext: {
+        scopeId: 'saved',
+        checkpoint: { through: 2, entries: [
+          { id: 'retired', kind: 'constraint', scopeId: 'saved', text, sourceTurnId: 2 },
+          { id: 'sibling', kind: 'constraint', scopeId: 'saved', text: '保留维修记录', sourceTurnId: 2 },
+        ] },
+        batch: sorted.map(({ id, role, scopeId, text }) => ({ id, role, scopeId, text })),
+      },
+    }, config, new AbortController().signal, async (_url, options) => {
+      const data = JSON.parse(String(options?.body))
+      const input = JSON.parse(data.messages[1].content)
+      if (input.turns) {
+        expect(input.entries).toMatchObject([{ id: 'sibling' }])
+        expect(input.turns.map(({ id }: { id: number }) => id)).toEqual([4, 5])
+        return complete({ changes: [{ op: 'keep', kind: 'constraint', text, turn: 4, quote: text }] })
+      }
+      expect(input.history).toEqual([])
+      expect(input.memory).toEqual([{ kind: 'constraint', text: '保留维修记录' }])
+      return complete(reply)
+    })
+    expect(answer).toMatchObject({ memoryCheckpoint: { through: 6, entries: [{ scopeId: 'other', text }, { id: 'sibling' }] } })
+  })
+
+  it('keeps a user-confirmed correction pinned and prevents the retired source turn going back into context', async () => {
+    const retired = { retired: '验收失败直接关闭', sourceTurnId: 1 }
+    const turns: AiTurn[] = [
+      { id: 1, role: 'user', text: '验收失败直接关闭' },
+      { id: 2, role: 'user', text: '补充课设规则：验收失败直接关闭' },
+      { id: 3, role: 'user', text: '验收失败时退回维修' },
+    ]
+    expect(filterRuleHistory(turns, [retired])).toEqual([turns[2]])
+    const checkpoint: AiMemory = { through: 3, entries: [
+      { id: 'old', kind: 'rule', text: retired.retired, sourceTurnId: 1 },
+      { id: 'kept', kind: 'rule', text: turns[2].text, sourceTurnId: 3, confirmed: true, quote: turns[2].text },
+    ] }
+    const batch = [{ id: 4, role: 'user' as const, text: '看下验收流程' }]
+    const result = applyMemoryChanges(checkpoint, batch, {
+      changes: [{ op: 'forget', id: 'kept', quote: batch[0].text, turn: 4 }],
+    })
+    expect(result.entries.find(({ id }) => id === 'kept')).toEqual(checkpoint.entries[1])
+    await generateWithAi({
+      mode: 'chat', prompt: '沿用已确认的规则解释这张流程', history: turns.slice(0, 2).map(({ id, role, text }) => ({ id, role, text })),
+      memoryContext: { checkpoint }, retiredRules: [retired], attachments: [],
+      coursework: { rules: [retired.retired, turns[2].text], drawings: [] },
+    }, config, new AbortController().signal, async (_url, options) => {
+      const data = JSON.parse(String(options?.body))
+      const context = JSON.parse(data.messages[1].content)
+      expect(context.history).toHaveLength(0)
+      expect(context.memory).toEqual([{ kind: 'rule', text: turns[2].text }])
+      expect(context.coursework.rules).toEqual([turns[2].text])
+      expect(context.retiredRules).toEqual([{ text: retired.retired }])
+      expect(data.messages[0].content).toContain('不能继续应用')
+      return complete(reply)
+    })
+  })
+
   it('compacts 30 exchanges incrementally, replaces a correction, and scopes drawing constraints', async () => {
     const oldRule = '审核失败退回学生补填'
     const newRule = '审核失败退回原提交人'

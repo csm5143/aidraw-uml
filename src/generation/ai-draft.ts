@@ -1,4 +1,5 @@
 import { validateActivity } from './activity-spec'
+import { DraftValidationError } from './ai-diagnostic'
 import { validateClassSpec } from './class-spec'
 import type { Candidate } from './compile'
 import { compileSequence } from './sequence-compile'
@@ -26,6 +27,8 @@ import { validateObjectDraft } from './object-draft'
 import { validateCommunicationDraft } from './communication-draft'
 import { validateProfileDraft } from './profile-draft'
 import { validateCompositeDraft } from './composite-draft'
+import { compileEr, validateErDraft } from './er-draft'
+import { assertDfdDraft, compileDfd } from './dfd-draft'
 
 export const AI_DIAGRAM_KINDS = [
   'usecase',
@@ -40,6 +43,8 @@ export const AI_DIAGRAM_KINDS = [
   'communication',
   'composite',
   'profile',
+  'er',
+  'dfd',
 ] as const
 export type AiDiagramKind = (typeof AI_DIAGRAM_KINDS)[number]
 
@@ -56,6 +61,8 @@ const compilers = {
   communication: compileAiCommunication,
   composite: compileAiComposite,
   profile: compileAiProfile,
+  er: compileEr,
+  dfd: compileDfd,
 }
 
 export function compileAiDraft(kind: AiDiagramKind, spec: unknown): Candidate {
@@ -86,6 +93,10 @@ function unique<T>(items: T[], signature: (item: T) => string) {
 
 export function validateAiDraft(kind: AiDiagramKind, input: unknown) {
   switch (kind) {
+    case 'dfd':
+      return assertDfdDraft(input)
+    case 'er':
+      return validateErDraft(input)
     case 'profile':
       return validateProfileDraft(input)
     case 'composite':
@@ -137,21 +148,31 @@ export function validateAiDraft(kind: AiDiagramKind, input: unknown) {
         JSON.stringify([source, target, trigger, guard, effect]),
       )
       const attached = new Set(transitions.flatMap(({ source, target }) => [source, target]))
-      const spec = validateStateSpec({
-        ...parsed.data,
-        states: parsed.data.states.filter((node) => node.kind !== 'stateFinal' || attached.has(node.id)),
-        transitions,
-      })
+      const states = parsed.data.states.filter((node) => node.kind !== 'stateFinal' || attached.has(node.id))
+      let spec
+      try {
+        spec = validateStateSpec({ ...parsed.data, states, transitions })
+      } catch (error) {
+        if (!(error instanceof DraftValidationError)) throw error
+        throw new DraftValidationError(error.issues.map((issue) => {
+          const [key, index, ...rest] = issue.path
+          if (typeof index !== 'number') return issue
+          const original = key === 'transitions' ? parsed.data.transitions.indexOf(transitions[index]) :
+            key === 'states' ? parsed.data.states.indexOf(states[index]) : -1
+          return original < 0 ? issue : { ...issue, path: [key, original, ...rest] }
+        }))
+      }
       const reached = new Set([spec.states.find((node) => node.kind === 'stateInitial')!.id])
       for (const id of reached)
         for (const transition of spec.transitions) {
           if (transition.source === id) reached.add(transition.target)
         }
       const missing = spec.states.filter((node) => !reached.has(node.id))
-      if (missing.length)
-        throw Error(
-          `这些状态必须从初始节点可达：${missing.map((node) => ('name' in node && node.name) || node.id).join('、')}。`,
-        )
+      if (missing.length) throw new DraftValidationError([{
+        code: 'state.unreachable', path: ['states'], expected: '所有状态都可从初始状态到达',
+        actual: missing.length, relatedIds: missing.slice(0, 8).map(({ id }) => id),
+        message: `这些状态必须从初始节点可达：${missing.map((node) => ('name' in node && node.name) || node.id).join('、')}。`,
+      }])
       return spec
     }
     case 'sequence':

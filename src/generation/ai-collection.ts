@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { AI_DIAGRAM_KINDS } from './ai-draft'
 import { diagramDefinitions } from '../core/uml'
+import { erDiagramPattern } from '../core/er'
+import { dfdDiagramPattern } from '../core/dfd'
 import type { AiAttachment } from './ai-chat'
 import type { Candidate } from './compile'
 
@@ -67,9 +69,12 @@ const aliases = {
   复合结构图: '组合结构图',
   'profile diagram': '轮廓图',
 } as const
-const normalizeKind = (name: string) => aliases[name.toLowerCase() as keyof typeof aliases] ?? name
-const diagramKinds =
-  /用例图|活动图|类图|状态图|时序图|顺序图|组件图|构件图|部署图|包图|对象图|通信图|协作图|组合结构图|复合结构图|轮廓图|Profile Diagram/giu
+const normalizeKind = (name: string) =>
+  erDiagramPattern.test(name) ? diagramDefinitions.er.name :
+    dfdDiagramPattern.test(name) ? diagramDefinitions.dfd.name : (aliases[name.toLowerCase() as keyof typeof aliases] ?? name)
+const diagramKinds = new RegExp(
+  `用例图|活动图|类图|状态图|时序图|顺序图|组件图|构件图|部署图|包图|对象图|通信图|协作图|组合结构图|复合结构图|轮廓图|Profile Diagram|${erDiagramPattern.source}|${dfdDiagramPattern.source}`, 'giu',
+)
 export function wantsCollection(prompt: string) {
   if (
     /^(?:请(?:你|帮我)?\s*|帮我\s*)?(?:怎么|如何|能不能解释|介绍|什么是|检查|核对|修改|对照|同步|跨图)|只检查|只修改|不要(?:再)?(?:画|生成)|先别画/u.test(

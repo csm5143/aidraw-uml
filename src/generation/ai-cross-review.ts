@@ -15,7 +15,7 @@ export function inspectDelivery(document: Diagram) {
   const edges = document.edges.filter((edge) => !edge.pendingRelation)
   const segments = edges.reduce((total, edge) => total + edge.vertices.length + 1, 0)
   if (document.diagramType !== 'sequence' && segments <= 500) {
-    const affected = { overlap: new Set<string>(), crossing: new Set<string>() }
+    const affected = { overlap: new Set<string>(), crossing: new Set<string>(), spacing: new Set<string>() }
     const routes = measureAiRoutes({ ...document, edges }, (kind, first, second) => {
       affected[kind].add(first).add(second)
     })
@@ -23,6 +23,8 @@ export function inspectDelivery(document: Diagram) {
       problems.push({ title: '部分连线共用同一段路径', cells: [...affected.overlap].slice(0, 8) })
     if (routes.crossings)
       problems.push({ title: `有 ${routes.crossings} 处线间交叉`, cells: [...affected.crossing].slice(0, 8) })
+    if (affected.spacing.size)
+      problems.push({ title: '部分平行线间距较窄', cells: [...affected.spacing].slice(0, 8) })
   }
   return problems
 }

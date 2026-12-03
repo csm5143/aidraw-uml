@@ -6,6 +6,8 @@ import { packageRelations, validatePackageMerges } from './package-notation'
 import { communicationCaption, validateCommunicationEdges } from './communication'
 import { compositeKinds, compositeConnectors, validateComposite } from './composite'
 import { profileKinds, validateProfile } from './profile'
+import { canConnectEr, erKinds, erRelations, validateErDocument } from './er'
+import { canConnectDfd, dfdKinds } from './dfd'
 import type {
   Diagram,
   DiagramNode,
@@ -61,6 +63,8 @@ const umlDefinitions: Record<UmlDiagramType, { name: string; nodes: NodeKind[]; 
     deployment: { name: '部署图', nodes: [...deploymentKinds], relations: ['communicationPath', 'deploy'] },
     package: { name: '包图', nodes: ['package'], relations: [...packageRelations] },
     profile: { name: '轮廓图', nodes: [...profileKinds], relations: ['profileExtension'] },
+    er: { name: 'E-R 图', nodes: [...erKinds], relations: [...erRelations] },
+    dfd: { name: '数据流图', nodes: [...dfdKinds], relations: ['dfdFlow'] },
   }
 export const umlDiagramTypes = Object.keys(umlDefinitions) as UmlDiagramType[]
 export const annotationKinds: NodeKind[] = ['text', 'textbox']
@@ -114,6 +118,7 @@ export const symbolKinds = new Set<NodeKind>([
   'swimlaneGroup',
 ])
 export const circleKinds = new Set<NodeKind>([
+  'erAttribute',
   'initial',
   'activityFinal',
   'flowFinal',
@@ -123,7 +128,7 @@ export const circleKinds = new Set<NodeKind>([
   'ellipse',
   'circle',
 ])
-export const diamondKinds = new Set<NodeKind>(['decision', 'merge', 'choice', 'flowDiamond'])
+export const diamondKinds = new Set<NodeKind>(['decision', 'merge', 'choice', 'flowDiamond', 'erRelationship'])
 export function canConnect(
   type: DiagramType,
   a: NodeKind,
@@ -181,6 +186,8 @@ export function canConnect(
           ? kind === 'association'
           : true
   if (type === 'profile') return !self && a === 'profileStereotype' && b === 'profileMetaclass'
+  if (type === 'er') return canConnectEr(a, b, kind, self)
+  if (type === 'dfd') return canConnectDfd(a, b, self)
   if (type === 'object' || type === 'communication') return !self
   if (type === 'composite')
     return (
@@ -224,7 +231,13 @@ export function canAttachRelation(
   return definition.nodes.some((node) => canConnect(type, source ?? node, target ?? node, kind))
 }
 export function validateUmlDocument(doc: Diagram) {
+  const dfdEntities = new Map<string, DiagramNode>()
   const def = diagramDefinitions[doc.diagramType]
+  if ((doc.dfdLevel || doc.dfdContext) && doc.diagramType !== 'dfd') throw Error('数据流图层级与图种不符。')
+  if (doc.dfdLevel === 'subprocess' && !doc.dfdContext?.parentNumber)
+    throw Error('加工分解图需要关联父加工。')
+  if (doc.dfdContext && doc.dfdLevel !== (doc.dfdContext.parentNumber ? 'subprocess' : 'level1'))
+    throw Error('数据流图层级与上级边界不符。')
   if ((doc.schemaVersion === 5) !== (doc.diagramType === 'free')) throw Error('自由画布需要 v5 源文件')
   if (doc.schemaVersion === 2 && doc.diagramType !== 'usecase') throw Error('此图种需要 v3 源文件')
   for (const n of doc.nodes) {
@@ -239,12 +252,24 @@ export function validateUmlDocument(doc: Diagram) {
       n.kind === 'profileFrame' ||
       n.kind === 'profileMetaclass' ||
       n.stereotype ||
+      n.kind === 'erTable' ||
       isDeploymentKind(n.kind)
     ) {
       const size = contentSize(n)
       if (n.height < size.height) throw Error('图形高度不足以显示完整内容')
     }
     if (n.kind !== 'freehand' && !def.nodes.includes(n.kind)) throw Error('图元与图纸类型不一致')
+    if (n.dfdNumber && n.kind !== 'dfdProcess' && n.kind !== 'dfdStore') throw Error('数据流图编号只能用于处理或存储。')
+    if (n.dfdNotation && n.kind !== 'dfdProcess' && n.kind !== 'dfdStore') throw Error('数据流图记法只能用于处理或存储。')
+    if (n.dfdBoundaryProcess && (doc.dfdLevel !== 'subprocess' || n.kind !== 'dfdExternal'))
+      throw Error('父图加工只能作为子图中的边界端点。')
+    if (n.dfdEntityId) {
+      if (n.kind !== 'dfdExternal') throw Error('只有外部实体可以在多处显示。')
+      const previous = dfdEntities.get(n.dfdEntityId)
+      if (previous && (previous.label !== n.label || previous.dfdBoundaryProcess !== n.dfdBoundaryProcess))
+        throw Error('同一外部实体的显示名称和角色应一致。')
+      dfdEntities.set(n.dfdEntityId, n)
+    }
     if (
       doc.diagramType !== 'usecase' &&
       doc.diagramType !== 'activity' &&
@@ -324,6 +349,7 @@ export function validateUmlDocument(doc: Diagram) {
   if (doc.diagramType === 'package' || doc.diagramType === 'free') validatePackageMerges(doc.nodes, doc.edges)
   validateComposite(doc)
   validateProfile(doc)
+  validateErDocument(doc)
   if (
     doc.diagramType === 'communication' ||
     doc.edges.some((edge) => edge.messages || edge.kind === 'communicationLink')
@@ -420,6 +446,7 @@ export function relationVisual(e: Pick<DiagramEdge, 'kind' | 'wholeEnd' | 'pendi
     'aggregation',
     'composition',
     'communicationPath',
+    ...erRelations,
   ].includes(kind)
   return {
     dashed,

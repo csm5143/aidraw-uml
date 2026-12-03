@@ -9,6 +9,7 @@ const lineY = 64,
   origin = 90,
   minPitch = 376
 const captionWidth = 260
+const messageRowPadding = 32
 const widthOf = (label: string, size: number) =>
   Array.from(label).reduce((sum, char) => sum + (/^[\x00-\xff]$/.test(char) ? size * 0.58 : size), 0)
 
@@ -47,7 +48,7 @@ export function compileSequence(input: unknown): Candidate {
         ? -(Math.max(...lines.map((line) => widthOf(line, 12))) / 2 + 13)
         : (a.x > b.x ? 1 : -1) * (labelHeight / 2 + 9),
     }
-    cursor = messageBottom(e) + (self ? Math.max(25, labelHeight / 2 + 8) : 25)
+    cursor = messageBottom(e) + (self ? Math.max(messageRowPadding, labelHeight / 2 + 8) : messageRowPadding)
     doc.edges.push(e)
   }
   for (const step of spec.steps) {

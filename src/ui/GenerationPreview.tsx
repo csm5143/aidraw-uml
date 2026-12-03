@@ -3,7 +3,10 @@ import { CanvasAdapter } from '../canvas/adapter'
 import { EditorEngine } from '../core/editor'
 import type { Candidate } from '../generation/compile'
 import { diagramDefinitions } from '../core/uml'
-import { inspectAiRoutes, type AiRouteIssue } from '../generation/ai-route-checks'
+import { inspectAiRoutes } from '../generation/ai-route-checks'
+import { dfdBalanceMessage, dfdBoundary } from '../core/dfd'
+
+type RouteFinding = { kind: string; ids: string[]; lines: string[] }
 
 export function GenerationPreview({
   candidate,
@@ -11,23 +14,27 @@ export function GenerationPreview({
   highlightIds,
   onError,
   checkRoutes = false,
+  routeFindings,
 }: {
   candidate: Candidate
   focusIds?: string[]
   highlightIds?: string[]
   onError?: (message: string) => void
   checkRoutes?: boolean
+  routeFindings?: RouteFinding[]
 }) {
   const host = useRef<HTMLDivElement>(null),
     adapter = useRef<CanvasAdapter | null>(null)
   const [zoom, setZoom] = useState(1),
     [error, setError] = useState('')
-  const [located, setLocated] = useState<AiRouteIssue>()
+  const [located, setLocated] = useState<RouteFinding>()
   const routeIssues = useMemo(
-    () => (checkRoutes ? inspectAiRoutes(candidate.document) : []),
-    [candidate.document, checkRoutes],
+    () => routeFindings ?? (checkRoutes ? inspectAiRoutes(candidate.document) : []),
+    [candidate.document, checkRoutes, routeFindings],
   )
   const activeIssue = located && routeIssues.includes(located) ? located : undefined
+  const { dfdLevel, dfdContext } = candidate.document
+  const dfdBalance = dfdContext && dfdBalanceMessage(dfdContext.flows, dfdBoundary(candidate.document), dfdContext.parentNumber)
   useEffect(() => {
     if (!host.current) return
     const canvas = new CanvasAdapter(
@@ -78,7 +85,7 @@ export function GenerationPreview({
   return (
     <div className="generation-preview">
       <div className="generation-preview-toolbar">
-        <span>候选图 · 只读预览</span>
+        <span>{dfdLevel === 'context' ? '顶层数据流图' : dfdLevel === 'level1' ? '首次分解数据流图' : dfdLevel === 'subprocess' ? `加工 ${dfdContext?.parentNumber} 的分解图` : '候选图'} · 只读预览</span>
         <div>
           <button
             type="button"
@@ -109,6 +116,11 @@ export function GenerationPreview({
           </button>
         </div>
       </div>
+      {dfdContext && (
+        <p className="subtle" role="status">
+          {dfdBalance || `与「${dfdContext.title}」${dfdContext.parentNumber ? `的加工 ${dfdContext.parentNumber}` : ''}的 ${dfdContext.flows.length} 条外部输入和输出一致。`}
+        </p>
+      )}
       {!!routeIssues.length && (
         <details className="ai-route-issues">
           <summary>连线待核对 · {routeIssues.length} 项</summary>

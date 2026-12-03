@@ -164,7 +164,7 @@ export function ShapeLibrary({
   })
   return (
     <PalettePreviews>
-      <section className="shape-library" aria-label="UML 图形库">
+      <section className="shape-library" aria-label="图形库">
         <label className="palette-search">
           <Search size={14} aria-hidden="true" />
           <input

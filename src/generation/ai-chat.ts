@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { critiqueAnswerSchema, selectionOf } from './ai-critique'
 import { AI_DIAGRAM_KINDS } from './ai-draft'
 import { objectClassReferenceSchema } from './object-draft'
 import { communicationSequenceReferenceSchema } from './communication-draft'
@@ -6,8 +7,11 @@ import { compositeComponentReferenceSchema } from './composite-draft'
 import { existingUseCaseDraftSchema } from './existing-draft'
 import { AI_PROMPT_LIMIT } from './ai-usecase'
 import { localCanvasSchema } from './ai-local-edit'
-import { aiMemoryBatchSchema, aiMemorySchema } from './ai-memory'
+import { aiMemoryBatchSchema, aiMemorySchema, ruleRevisionSchema } from './ai-memory'
 import { collectionPlanSchema, collectionRepliesSchema } from './ai-collection'
+import { erDiagramPattern } from '../core/er'
+import { dfdContextSchema, dfdDiagramPattern } from '../core/dfd'
+import { dfdFlowReviewSchema } from './dfd-review'
 
 export const AI_ATTACHMENT_COUNT = 3
 export const AI_IMAGE_BYTES = 4 * 1024 * 1024
@@ -60,6 +64,8 @@ export function crossDiagramIntent(prompt: string) {
                 : name,
       ),
   )
+  if (erDiagramPattern.test(prompt)) namedKinds.add('E-R 图')
+  if (dfdDiagramPattern.test(prompt)) namedKinds.add('数据流图')
   if (
     !/跨图|整套(?:课设)?图|全套(?:课设)?图|(?:整个|当前|这套)集合|所有图(?:纸)?|每张图|各张图|多张图|这几张图|这[二三四五六七八]张图|这些图/u.test(
       prompt,
@@ -117,6 +123,16 @@ export type CrossDiagramAnswer = z.infer<typeof crossDiagramAnswerSchema>
 export const aiChatRequestSchema = z
   .object({
     mode: z.literal('chat'),
+    critique: z.enum(['drawing', 'selection']).optional(),
+    coreScope: z.string().trim().min(1).max(180).optional(),
+    retiredRules: z.array(ruleRevisionSchema).max(32).optional(),
+    routing: z.object({
+      activeId: z.string().max(100).optional(),
+      diagrams: z.array(z.object({
+        id: z.string().min(1).max(100), title: z.string().min(1).max(100),
+        kind: z.enum([...AI_DIAGRAM_KINDS, 'free']),
+      }).strict()).min(1).max(8),
+    }).strict().optional(),
     collectionMode: z.enum(['plan', ...AI_DIAGRAM_KINDS]).optional(),
     collectionReplies: collectionRepliesSchema.optional(),
     prompt: z.string().trim().max(AI_PROMPT_LIMIT),
@@ -146,6 +162,7 @@ export const aiChatRequestSchema = z
     objectClassReference: objectClassReferenceSchema.optional(),
     communicationSequenceReference: communicationSequenceReferenceSchema.optional(),
     compositeComponentReference: compositeComponentReferenceSchema.optional(),
+    dfdContextReference: dfdContextSchema.optional(),
     current: z
       .object({
         title: z.string().min(1).max(100),
@@ -198,11 +215,26 @@ export const aiChatRequestSchema = z
       !collectionReplies || (!!collectionMode && collectionMode !== 'plan'),
   )
   .refine(({ current }) => !current?.unpublished || (!!current.canvas && !!current.pending))
+  .refine(({ critique, current, crossDiagram, collectionMode }) =>
+    !critique || (!!current?.canvas && !crossDiagram && !collectionMode &&
+      (critique !== 'selection' || selectionOf(current.canvas.document, current.canvas.selected).length > 0)),
+  )
+  .refine(({ routing, attachments, critique, current, crossDiagram, collectionMode }) =>
+    !routing || (!attachments.length && !critique && !current && !crossDiagram && !collectionMode),
+  )
 export type AiChatRequest = z.infer<typeof aiChatRequestSchema>
+
+export const aiRouteDecisionSchema = z.object({
+  action: z.literal('route'),
+  intent: z.enum(['ordinary', 'critique', 'checkMultiple', 'editMultiple', 'choose']),
+  ids: z.array(z.string().min(1).max(100)).max(AI_CROSS_DIAGRAM_LIMIT),
+}).strict()
 
 const singleChatAnswerSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('question'), message: z.string().trim().min(1).max(500) }).strict(),
   z.object({ action: z.literal('reply'), message: z.string().trim().min(1).max(1200) }).strict(),
+  z.object({ action: z.literal('dfdReview'), review: dfdFlowReviewSchema }).strict(),
+  critiqueAnswerSchema,
   z
     .object({
       action: z.literal('generate'),

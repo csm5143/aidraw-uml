@@ -18,6 +18,8 @@ import {
 } from './composite'
 
 import { profileKinds, profileStereotypeSchema } from './profile'
+import { erColumnSchema, erKeySchema, erKinds, erRelations, erScopeSchema } from './er'
+import { defaultDfdNotation, dfdContextSchema, dfdKinds, dfdLevelSchema, dfdNotationSchema, dfdNumberPattern, type DfdNotation } from './dfd'
 
 const finite = z.number().finite().min(-100000).max(100000)
 const point = z.object({ x: finite, y: finite }).strict()
@@ -35,6 +37,8 @@ export const nodeKindSchema = z.enum([
   'component',
   ...compositeKinds,
   ...profileKinds,
+  ...erKinds,
+  ...dfdKinds,
   ...deploymentKinds,
   'package',
   'action',
@@ -63,6 +67,8 @@ export const relationSchema = z.enum([
   'communicationLink',
   ...compositeConnectors,
   'profileExtension',
+  ...erRelations,
+  'dfdFlow',
   'include',
   'extend',
   'generalization',
@@ -168,6 +174,13 @@ export const nodeSchema = z
     instance: instance.optional(),
     port: compositePortSchema.optional(),
     stereotype: profileStereotypeSchema.optional(),
+    erColumns: z.array(erColumnSchema).max(40).optional(),
+    erKey: erKeySchema.optional(),
+    erModule: z.string().trim().max(80).regex(/^[^\r\n]*$/u).optional(),
+    dfdNumber: z.string().trim().max(16).refine((number) => !number || dfdNumberPattern.test(number)).optional(),
+    dfdNotation: dfdNotationSchema.optional(),
+    dfdBoundaryProcess: z.literal(true).optional(),
+    dfdEntityId: z.string().min(1).max(100).optional(),
     partType: z
       .string()
       .trim()
@@ -284,9 +297,14 @@ export const diagramSchema = z
       'profile',
       'deployment',
       'package',
+      'er',
+      'dfd',
       'free',
     ]),
     revision: z.number().int().nonnegative(),
+    erScope: erScopeSchema.optional(),
+    dfdLevel: dfdLevelSchema.optional(),
+    dfdContext: dfdContextSchema.optional(),
     nodes: z.array(nodeSchema).max(500),
     edges: z.array(edgeSchema).max(1200),
   })
@@ -333,6 +351,10 @@ export const relationNames: Record<RelationKind, string> = {
   assemblyConnector: '组装连接',
   delegationConnector: '委派连接',
   profileExtension: '扩展关系（轮廓图）',
+  erAttributeLink: '属性归属',
+  erParticipation: '联系参与',
+  erForeignKey: '乌鸦脚关系',
+  dfdFlow: '数据流',
   include: '包含 include',
   extend: '扩展 extend',
   generalization: '泛化',
@@ -368,6 +390,13 @@ export const nodeNames: Record<NodeKind, string> = {
   profileFrame: '轮廓包',
   profileStereotype: '构造型',
   profileMetaclass: 'UML 元类',
+  erEntity: '实体',
+  erAttribute: 'E-R 属性',
+  erRelationship: '联系',
+  erTable: '数据表',
+  dfdExternal: '外部实体',
+  dfdProcess: '处理',
+  dfdStore: '数据存储',
   deploymentNode: '部署节点',
   device: '设备',
   executionEnvironment: '运行环境',
@@ -396,7 +425,7 @@ export const nodeNames: Record<NodeKind, string> = {
     string
   >),
 }
-export function makeNode(kind: NodeKind, position: Point): DiagramNode {
+export function makeNode(kind: NodeKind, position: Point, dfdNotation: DfdNotation = defaultDfdNotation): DiagramNode {
   const sizes: Partial<Record<NodeKind, number[]>> = {
     actor: [70, 100],
     usecase: [142, 62],
@@ -412,6 +441,13 @@ export function makeNode(kind: NodeKind, position: Point): DiagramNode {
     profileFrame: [480, 340],
     profileStereotype: [200, 76],
     profileMetaclass: [150, 70],
+    erEntity: [164, 64],
+    erAttribute: [134, 52],
+    erRelationship: [142, 78],
+    erTable: [230, 88],
+    dfdExternal: [160, 64],
+    dfdProcess: dfdNotation === 'yourdon' ? [144, 144] : [188, 96],
+    dfdStore: [176, 58],
     deploymentNode: [350, 310],
     device: [370, 330],
     executionEnvironment: [268, 200],
@@ -481,6 +517,8 @@ export function makeNode(kind: NodeKind, position: Point): DiagramNode {
     ...(kind === 'compositePort' ? { port: { side: 'left' as const, offset: 0.5 } } : {}),
     ...(kind === 'compositePart' ? { partType: '' } : {}),
     ...(kind === 'profileStereotype' ? { stereotype: { attributes: [], constraints: [] } } : {}),
+    ...(kind === 'erTable' ? { erColumns: [] } : {}),
+    ...(kind === 'dfdProcess' || kind === 'dfdStore' ? { dfdNotation } : {}),
     ...(kind === 'swimlaneGroup'
       ? { lanes: ['学生', '系统', '管理员'].map((name) => ({ id: newId(), name, width: 260 })) }
       : {}),

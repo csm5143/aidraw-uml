@@ -11,9 +11,35 @@ const batchBudget = 4400
 const turnsKept = 6
 
 export const aiMemoryEntrySchema = z
-  .object({ id: identifier, kind, scopeId: identifier.optional(), text: fact, sourceTurnId: turnId })
+  .object({ id: identifier, kind, scopeId: identifier.optional(), text: fact, sourceTurnId: turnId,
+    quote: z.string().max(120).optional(), confirmed: z.literal(true).optional() })
   .strict()
 export type AiMemoryEntry = z.infer<typeof aiMemoryEntrySchema>
+export const ruleRevisionSchema = z.object({
+  retired: z.string().trim().min(1).max(1000),
+  scopeId: identifier.optional(),
+  sourceTurnId: turnId.optional(),
+}).strict()
+export type RuleRevision = z.infer<typeof ruleRevisionSchema>
+
+export function explicitRuleText(text: string) {
+  return /^(?:(?:补充|新增)课设规则|已纠正规则)\s*[:：]\s*([\s\S]+)$/u.exec(text)?.[1]?.trim()
+}
+
+export function filterRuleHistory<T extends { id?: number; text: string; role: 'user' | 'assistant'; scopeId?: string }>(
+  turns: T[], revisions: RuleRevision[], historyWithoutScope = false,
+) {
+  const removedIds = new Set(revisions.map(({ sourceTurnId }) => sourceTurnId).filter((id) => id !== undefined))
+  return turns.filter(({ id, role, scopeId, text }) => {
+    if (id !== undefined && removedIds.has(id)) return false
+    if (role !== 'user') return true
+    const explicit = explicitRuleText(text)
+    const value = explicit ?? (historyWithoutScope ? text : undefined)
+    return !value || !revisions.some((rule) =>
+      (historyWithoutScope || rule.scopeId === scopeId) && clean(rule.retired) === clean(value),
+    )
+  })
+}
 
 export const aiMemorySchema = z
   .object({ through: turnId, entries: z.array(aiMemoryEntrySchema).max(maxEntries) })
@@ -21,6 +47,13 @@ export const aiMemorySchema = z
   .refine(({ through, entries }) => entries.every(({ sourceTurnId }) => sourceTurnId <= through))
   .refine(({ entries }) => new Set(entries.map(({ id }) => id)).size === entries.length)
 export type AiMemory = z.infer<typeof aiMemorySchema>
+
+export function filterRetiredMemory(memory: AiMemory | undefined, revisions: RuleRevision[]) {
+  if (!memory || !revisions.length) return memory
+  return { ...memory, entries: memory.entries.filter((entry) => !revisions.some((rule) =>
+    (rule.scopeId === entry.scopeId && clean(rule.retired) === clean(entry.text)),
+  )) }
+}
 
 export const aiMemoryBatchSchema = z
   .array(
@@ -67,7 +100,7 @@ const clean = (text: string) => text.replace(/\s+/gu, ' ').trim()
 
 export function planMemoryBatch(turns: AiTurn[], through = -1): AiMemoryBatch | undefined {
   const relevant: AiMemoryBatch = turns.flatMap(({ id, role, text, scopeId, question }) =>
-    clean(text) && (role === 'user' || !/^已(?:生成|准备|应用|保存|更新)/u.test(text))
+    clean(text) && !explicitRuleText(text) && (role === 'user' || !/^已(?:生成|准备|应用|保存|更新)/u.test(text))
       ? [
           {
             id,
@@ -115,6 +148,7 @@ export function applyMemoryChanges(
       (!old.scopeId || old.scopeId === source.scopeId)
     if (change.op === 'forget') {
       const old = byId.get(change.id)
+      if (old?.confirmed) continue
       if (!old || !mayReplace(old)) throw Error('无法撤回该记忆条目')
       byId.delete(old.id)
       continue
@@ -123,6 +157,7 @@ export function applyMemoryChanges(
     if (change.kind === 'constraint' && !scopeId) throw Error('单图记忆缺少图纸')
     const replacements = (change.replaces ?? []).flatMap((id) => {
       const old = byId.get(id)
+      if (old?.confirmed) return []
       if (!old || !mayReplace(old) || (old.kind !== 'open' && old.scopeId !== scopeId))
         throw Error('记忆更新不在原条目的范围内')
       return [old]
@@ -130,12 +165,13 @@ export function applyMemoryChanges(
     const duplicate = Array.from(byId.values()).find(
       (old) => old.kind === change.kind && old.scopeId === scopeId && clean(old.text) === clean(change.text),
     )
+    if (duplicate?.confirmed || (change.replaces ?? []).some((id) => byId.get(id)?.confirmed)) continue
     const id = duplicate?.id ?? replacements[0]?.id ?? `m${source.id}-${index}`
     for (const old of replacements) byId.delete(old.id)
-    byId.set(id, { id, kind: change.kind, scopeId, text: change.text, sourceTurnId: source.id })
+    byId.set(id, { id, kind: change.kind, scopeId, text: change.text, sourceTurnId: source.id, quote: change.quote })
   }
   const entries = Array.from(byId.values())
-    .sort((a, b) => Number(a.kind === 'open') - Number(b.kind === 'open') || b.sourceTurnId - a.sourceTurnId)
+    .sort((a, b) => Number(!!b.confirmed) - Number(!!a.confirmed) || Number(a.kind === 'open') - Number(b.kind === 'open') || b.sourceTurnId - a.sourceTurnId)
     .slice(0, maxEntries)
   return { through, entries } satisfies AiMemory
 }
@@ -144,8 +180,13 @@ export function remapMemoryScope(memory: AiMemory | undefined, from?: string, to
   if (!memory || !from || !to || from === to) return memory
   return {
     ...memory,
-    entries: memory.entries.map((entry) => (entry.scopeId === from ? { ...entry, scopeId: to } : entry)),
+    entries: remapRuleScope(memory.entries, from, to),
   }
+}
+
+export function remapRuleScope<T extends { scopeId?: string }>(entries: T[], from?: string, to?: string) {
+  if (!from || !to || from === to) return entries
+  return entries.map((entry) => entry.scopeId === from ? { ...entry, scopeId: to } : entry)
 }
 
 export function selectAiMemories(memory: AiMemory | undefined, scopes: string[], prompt: string) {
@@ -157,7 +198,7 @@ export function selectAiMemories(memory: AiMemory | undefined, scopes: string[],
     return (kind === 'open' ? 0 : 2) + Array.from(terms).filter((term) => search.includes(term)).length
   }
   const eligible = (memory?.entries ?? []).filter(({ scopeId }) => !scopeId || scopes.includes(scopeId))
-  eligible.sort((a, b) => score(b) - score(a) || b.sourceTurnId - a.sourceTurnId)
+  eligible.sort((a, b) => Number(!!b.confirmed) - Number(!!a.confirmed) || score(b) - score(a) || b.sourceTurnId - a.sourceTurnId)
   const chosen: AiMemoryEntry[] = []
   let budget = 2200
   for (const entry of eligible) {

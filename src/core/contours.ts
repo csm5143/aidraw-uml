@@ -2,9 +2,10 @@ import type { Anchor, DiagramNode, Point } from './model'
 import { commonPolygonAnchor, isCommonShape } from './common-shapes'
 import { DEPLOY_DEPTH, isDeploymentTarget } from './deployment'
 import { packageTabHeight, packageTabWidth } from './package-notation'
+import { isDfdBubble, isParallelDfdStore } from './dfd'
 
 type ContourNode = Pick<DiagramNode, 'kind' | 'width' | 'height'> &
-  Partial<Pick<DiagramNode, 'label' | 'style'>>
+  Partial<Pick<DiagramNode, 'label' | 'style' | 'dfdNotation'>>
 
 const ovalKinds = [
   'usecase',
@@ -15,6 +16,7 @@ const ovalKinds = [
   'flowFinal',
   'stateInitial',
   'stateFinal',
+  'erAttribute',
 ]
 const directions: Record<string, Point> = {
   top: { x: 0.5, y: 0 },
@@ -97,14 +99,21 @@ export function contourPoint(node: ContourNode, anchor: Point): Point {
       Math.hypot(a.x - p.x, a.y - p.y) <= Math.hypot(b.x - p.x, b.y - p.y) ? a : b,
     )
   }
-  if (ovalKinds.includes(node.kind)) {
+  if (ovalKinds.includes(node.kind) || isDfdBubble(node)) {
     const dx = anchor.x - 0.5,
       dy = anchor.y - 0.5,
       length = Math.hypot(dx, dy) || 0.5,
-      inset = ['usecase', 'ellipse', 'circle'].includes(node.kind) ? 0 : 1
+      inset = ['usecase', 'ellipse', 'circle', 'erAttribute'].includes(node.kind) || isDfdBubble(node) ? 0 : 1
     return { x: w / 2 + ((w / 2 - inset) * dx) / length, y: h / 2 + ((h / 2 - inset) * dy) / length }
   }
   if (node.kind === 'lifeline') return { x: w / 2, y: Math.max(60, Math.min(h, p.y)) }
+  if (isParallelDfdStore(node))
+    return { x: p.x, y: p.y < h / 2 ? 0 : h }
+  if (node.kind === 'erRelationship') {
+    const dx = anchor.x - 0.5, dy = anchor.y - 0.5
+    const sum = Math.abs(dx) + Math.abs(dy)
+    return sum ? { x: w * (0.5 + dx / (2 * sum)), y: h * (0.5 + dy / (2 * sum)) } : { x: w, y: h / 2 }
+  }
   if (node.kind === 'package' && p.x > packageTabWidth(w) && p.y < packageTabHeight(node))
     return { x: p.x, y: packageTabHeight(node) }
   if (isDeploymentTarget(node.kind)) {
@@ -121,7 +130,7 @@ export function contourPoint(node: ContourNode, anchor: Point): Point {
   const radius =
     node.kind === 'action'
       ? 16
-      : node.kind === 'state' || node.kind === 'roundedRectangle'
+      : node.kind === 'state' || node.kind === 'roundedRectangle' || node.kind === 'dfdProcess'
         ? 12
         : node.kind === 'terminator'
           ? Math.min(w, h) / 2
@@ -145,7 +154,7 @@ export function contourPoint(node: ContourNode, anchor: Point): Point {
   return p
 }
 export function portAnchor(
-  node: Pick<DiagramNode, 'kind' | 'width' | 'height'>,
+  node: ContourNode,
   side: string,
 ): Anchor & Point {
   const fixed = (point: Point) => ({ mode: 'fixed' as const, x: point.x, y: point.y })
@@ -174,7 +183,7 @@ export function portAnchor(
   if (x === 0.5 || y === 0.5) return fixed({ x, y })
   if (node.kind === 'fork' || node.kind === 'join')
     return node.width >= node.height ? fixed({ x: 0.25 + x / 2, y }) : fixed({ x, y: 0.25 + y / 2 })
-  const diagonal = ovalKinds.includes(node.kind)
+  const diagonal = ovalKinds.includes(node.kind) || isDfdBubble(node)
     ? Math.SQRT1_2
     : ['decision', 'merge', 'choice', 'flowDiamond'].includes(node.kind)
       ? 0.5

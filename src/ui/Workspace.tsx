@@ -36,6 +36,7 @@ export function Workspace({
       form: StructuredDraftForm
     } | null>(null)
   const [aiMount] = useState(() => document.createElement('div'))
+  const readDiagram = useCallback((id: string) => workspace.readDiagramForReview(id), [workspace])
   const [aiDock, setAiDock] = useState<HTMLDivElement | null>(null)
   const [canvasFocus, setCanvasFocus] = useState<CanvasFocus>()
   const onCanvasRevealHandled = useCallback((request: CanvasFocus) => {
@@ -236,6 +237,7 @@ export function Workspace({
             preferences={preferences}
             onPreferencesChange={updatePreferences}
             onSaveDrawing={workspace.writable ? saveDrawing : undefined}
+            readRelatedDiagram={readDiagram}
             onSaveTemplate={() =>
               void run(async () => {
                 await workspace.saveTemplate()
@@ -280,7 +282,7 @@ export function Workspace({
               { id: item.id, title: doc?.title ?? item.title, kind: doc?.diagramType ?? item.diagramType },
             ]
           })}
-          readDiagram={(id) => workspace.readDiagramForReview(id)}
+          readDiagram={readDiagram}
           locateDiagram={async (id, cells) => {
             if (workspace.getSnapshot().active?.id !== id) await workspace.open(id)
             setCanvasFocus({ diagramId: id, cells })

@@ -548,6 +548,24 @@ describe('AI local edits', () => {
     expect(measureAiRoutes(preview.document).overlap).toBeLessThan(measureAiRoutes(base).overlap)
   })
 
+  it('locates cramped parallel lines and widens a selected channel through the layout command', () => {
+    const base = emptyDiagram('class')
+    const a = { ...makeNode('class', { x: 60, y: 40 }), id: 'a' }
+    const b = { ...makeNode('class', { x: 530, y: 40 }), id: 'b' }
+    base.nodes = [a, b]
+    const lane = (id: string, offset: number) => ({
+      ...makeEdge(a.id, b.id), id, label: id,
+      sourceAnchor: { mode: 'fixed' as const, x: 1, y: offset },
+      targetAnchor: { mode: 'fixed' as const, x: 0, y: offset },
+    })
+    base.edges = [lane('original', 0.5), lane('selected', 0.55)]
+    expect(inspectAiRoutes(base)).toContainEqual(expect.objectContaining({ kind: '平行线间距较窄' }))
+    const preview = buildLocalEdit(base, [{ type: 'separateLines', ids: ['selected'] }])
+    expect(preview.document.edges[0]).toEqual(base.edges[0])
+    expect(preview.document.edges[1]).toMatchObject({ source: 'a', target: 'b', label: 'selected' })
+    expect(measureAiRoutes(preview.document)).toMatchObject({ crossings: 0, overlap: 0, closeParallel: 0 })
+  })
+
   it('sends selected IDs and semantic fields to the model and retries an unresolvable edit', async () => {
     const document = compileAiDraft('class', classSample).document
     const node = document.nodes.find((n) => n.label === '文档')!

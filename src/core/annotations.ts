@@ -21,9 +21,11 @@ export function edgeAnnotations(
   length = 0,
   ends?: { source: number; target: number },
   vector?: Point,
+  paperClearance = false,
 ) {
   const caption = communicationCaption(edge, vector) || edgeCaption(edge)
   const size = edge.appearance?.fontSize ?? 12
+  const endGap = paperClearance ? Math.max(16, size * 0.62 + 3) : 16
   const width = edge.labelWrapWidth ?? 260
   let offset = edge.labelPosition.offset
   if (edge.messages?.length && edge.labelPosition.distance === 0.5 && offset === -12) {
@@ -55,7 +57,9 @@ export function edgeAnnotations(
             Array.from(line).reduce((sum, ch) => sum + (/[\u0000-\u00ff]/.test(ch) ? size * 0.58 : size), 0),
           ),
         )
-        const padding = length > 0 ? Math.min(0.45, (width / 2 + 10) / length) : 0.08
+        // Chen connectors are often diagonal. Leave room for the normal offset and the text box.
+        const markerSpace = edge.kind === 'erParticipation' ? 36 : edge.kind === 'erForeignKey' ? 24 : 10
+        const padding = length > 0 ? Math.min(0.45, (width / 2 + markerSpace) / length) : 0.08
         // A fixed fraction on a long bent route can send its multiplicity around the corner.
         const offset =
           ends && length > 0
@@ -65,14 +69,14 @@ export function edgeAnnotations(
       }
       return [
         ...(edge[`${end}Role`]
-          ? [{ text: edge[`${end}Role`]!, distance: position(edge[`${end}Role`]!), offset: -16, width: 90 }]
+          ? [{ text: edge[`${end}Role`]!, distance: position(edge[`${end}Role`]!), offset: -endGap, width: 90 }]
           : []),
         ...(edge[`${end}Multiplicity`]
           ? [
               {
                 text: edge[`${end}Multiplicity`]!,
                 distance: position(edge[`${end}Multiplicity`]!),
-                offset: 16,
+                offset: endGap,
                 width: 90,
               },
             ]

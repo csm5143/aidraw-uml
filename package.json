@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "ai:stats": "node --disable-warning=ExperimentalWarning --experimental-strip-types server/ai-stats.mjs",
     "dev": "vite --host 127.0.0.1 --strictPort",
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 127.0.0.1 --strictPort",

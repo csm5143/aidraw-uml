@@ -1682,6 +1682,44 @@
   gap: 8px;
   min-width: 0;
 }
+.dfd-flow-review .ai-warnings {
+  max-height: none;
+  overflow: visible;
+}
+.dfd-flow-review :is(.dfd-flow-rows, blockquote, ol) {
+  margin-block: 0;
+  padding-inline-start: 16px;
+}
+.dfd-flow-review :is(label, .dfd-review-fields, .dfd-flow-rows) {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.dfd-flow-review :is(label, blockquote, .dfd-review-fields) {
+  margin-block: 7px;
+}
+.dfd-flow-review :is(input, select, textarea) {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 7px;
+  border: 1px solid var(--wb-line);
+  border-radius: 6px;
+  color: var(--wb-ink);
+  background: var(--wb-control);
+}
+.dfd-flow-review :is(summary, p, blockquote) {
+  overflow-wrap: anywhere;
+}
+.dfd-flow-review :is(input, select, textarea):focus-visible {
+  outline: 2px solid var(--wb-ink);
+  outline-offset: 1px;
+}
+.dfd-flow-review blockquote {
+  border-inline-start: 2px solid var(--wb-control-line);
+}
+.dfd-flow-review blockquote p {
+  margin-block: 4px;
+}
 .workspace-root .ai-preview-toggle {
   justify-self: start;
   display: inline-flex;
@@ -1707,6 +1745,73 @@
   align-items: center;
   gap: 6px;
   color: var(--wb-label);
+}
+.ai-chat-recovery {
+  white-space: normal;
+}
+.ai-chat-recovery p {
+  margin: 5px 0;
+}
+.ai-chat-target {
+  margin: 0;
+  font-size: 12px;
+  color: var(--wb-quiet);
+  overflow-wrap: anywhere;
+}
+.ai-critique {
+  border: 1px solid var(--wb-line);
+  border-radius: 10px;
+  padding: 10px;
+  margin-block: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--wb-label);
+}
+.ai-critique header,
+.ai-critique-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.ai-critique header span,
+.ai-critique small {
+  color: var(--wb-quiet);
+}
+.ai-critique ol {
+  padding: 0;
+  margin: 6px 0 0;
+  list-style: none;
+}
+.ai-critique li {
+  padding: 7px 0;
+  border-top: 1px solid var(--wb-line);
+}
+.ai-critique li p {
+  margin: 0 0 5px;
+}
+.ai-critique blockquote {
+  border-inline-start: 2px solid var(--wb-line);
+  padding-inline-start: 8px;
+  margin: 5px 0;
+}
+.ai-rules-panel {
+  max-height: 230px;
+  overflow: auto;
+}
+.ai-rules-panel summary {
+  cursor: pointer;
+}
+.ai-rules-panel ul {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 0;
+}
+.ai-rules-panel textarea {
+  box-sizing: border-box;
+  margin-block: 5px;
+  width: 100%;
+  min-height: 68px;
+  resize: vertical;
 }
 .ai-file-drop {
   position: absolute;
@@ -1890,6 +1995,85 @@
 .ai-drawing-panel .ai-warnings summary {
   color: var(--wb-label);
 }
+.workspace-root .route-optimization-dialog {
+  border: 0;
+  padding: 0;
+  margin: auto;
+  max-width: calc(100vw - 28px);
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+  outline: 1px solid var(--wb-line);
+  box-shadow: 0 24px 90px var(--wb-shadow);
+}
+.workspace-root .route-optimization-dialog:not([open]) {
+  display: none;
+}
+.route-optimization-dialog::backdrop {
+  background: var(--wb-scrim, #15151a80);
+}
+.route-optimization-dialog :is(.generation-heading, .generation-preview-toolbar, .generation-footer) {
+  border-color: var(--wb-line);
+}
+.route-optimization-dialog .generation-heading p {
+  color: var(--wb-quiet);
+}
+.route-optimization-dialog :is(.generation-preview, .generation-footer) {
+  background-color: var(--wb-control);
+}
+.route-optimization-dialog .generation-canvas {
+  background: #f8f8fa;
+}
+.route-optimization-dialog .generation-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.route-optimization-dialog .generation-footer [role='alert'] {
+  color: var(--wb-danger);
+  margin-inline-end: auto;
+}
+.route-optimization-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 20px;
+}
+.route-optimization-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+.route-optimization-metrics div {
+  border: 1px solid var(--wb-line);
+  padding: 8px 10px;
+  font-size: 13px;
+}
+.route-optimization-metrics dd {
+  margin: 4px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+.route-optimization-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.workspace-root .route-optimization-switch .button[aria-pressed='true'] {
+  color: var(--wb-ink);
+  border-color: var(--wb-focus);
+  background: var(--wb-active);
+  font-weight: 600;
+}
+.route-optimization-content .generation-preview {
+  flex: 1;
+  min-height: 240px;
+}
+
 .ai-route-issues {
   padding: 8px 12px;
   border-bottom: 1px solid var(--wb-line);

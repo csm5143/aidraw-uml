@@ -5,6 +5,7 @@ import { routeOrthogonal } from '../core/orthogonal-layout'
 import { isContainer } from '../core/swimlanes'
 import { compareToOtherPaths, measureAiRoutes, routeEntersEndpoint, routePoints } from './ai-route-checks'
 import { routeActivity } from './activity-layout'
+import { preferredRouteSpacing } from '../core/route-spacing'
 
 export function routeEditedStructure(
   before: Diagram,
@@ -57,7 +58,7 @@ export function routeEditedStructure(
   if (selected.size > 16) return skipped
 
   const score = (drawing: Diagram) => {
-    const { crossings, overlap } = measureAiRoutes(drawing)
+    const { crossings, overlap, closeParallel } = measureAiRoutes(drawing)
     let through = 0,
       bent = 0,
       length = 0
@@ -74,7 +75,7 @@ export function routeEditedStructure(
         bent++
       length += routeLength(points) + 22 * edge.vertices.length
     }
-    return [through, crossings, overlap, bent, length]
+    return [through, crossings, overlap, bent, closeParallel, length]
   }
   const better = (a: number[], b: number[]) => {
     const first = a.findIndex((value, i) => Math.abs(value - b[i]) > 0.01)
@@ -120,7 +121,7 @@ export function routeEditedStructure(
   }
   consider(straight)
   consider(orthogonal(false))
-  if (['component', 'state'].includes(doc.diagramType) && selected.size <= 6 && doc.nodes.length <= 32) {
+  if (['component', 'state', 'er'].includes(doc.diagramType) && selected.size <= 6 && doc.nodes.length <= 32) {
     if (bestScore.slice(0, 3).some(Boolean)) consider(orthogonal(true))
     if (selected.size > 1 && bestScore.slice(0, 3).some(Boolean)) consider(orthogonal(true, true))
   }
@@ -244,7 +245,7 @@ export function routeEditedActivity(
   if (changed.length > 16) return skipped
   const eligible = new Set(changed.map((e) => e.id))
   const score = (drawing: Diagram) => {
-    const { crossings, overlap } = measureAiRoutes(drawing)
+    const { crossings, overlap, closeParallel } = measureAiRoutes(drawing)
     let length = 0
     let bends = 0
     for (const edge of drawing.edges) {
@@ -256,6 +257,7 @@ export function routeEditedActivity(
       drawing.edges.filter((e) => crossesNode(drawing, e)).length,
       crossings,
       overlap,
+      closeParallel,
       length + 24 * bends,
     ]
   }
@@ -371,7 +373,8 @@ function detours(doc: Diagram, edge: DiagramEdge, path: Point[]) {
 }
 
 export function separateAiLines(doc: Diagram, ids: string[]) {
-  const comparable = (edge: DiagramEdge) => edge.messageY === undefined && edge.routing !== 'curve'
+  const comparable = (edge: DiagramEdge) =>
+    !edge.pendingRelation && edge.messageY === undefined && edge.routing !== 'curve'
   const requested = [...new Set(ids)].map((id) => {
     const edge = doc.edges.find((e) => e.id === id)
     if (!edge || !comparable(edge) || (edge.kind !== 'freeLine' && edge.source === edge.target))
@@ -390,30 +393,22 @@ export function separateAiLines(doc: Diagram, ids: string[]) {
     if (length < 15) continue
     const compare = compareToOtherPaths(
       others.filter((e) => e.id !== edge.id).map((e) => routePoints(doc, e)),
+      preferredRouteSpacing(doc.diagramType),
     )
     const score = (points: Point[]) => {
       const { crossings, overlap, closeParallel } = compare(points)
       return { collisions: crossings, shared: overlap + 0.4 * closeParallel }
     }
     const initial = score(path)
-    const initiallyCrossesNode = crossesNode(doc, edge)
+    const initiallyCrossesNode = crossesNode(doc, edge) || routeEntersEndpoint(doc, edge, path)
     if (!initial.collisions && !initial.shared && !initiallyCrossesNode) continue
     let best = initiallyCrossesNode ? Infinity : initial.shared + 20 * initial.collisions
     let replacement: DiagramEdge | undefined
     const originalLength = routeLength(path)
-    const fixedEnd = (end: 'source' | 'target', point: Point) => {
-      const anchor = edge[`${end}Anchor`]
-      const node = doc.nodes.find((n) => n.id === edge[end])
-      if (edge.routing !== 'orthogonal' || anchor.mode === 'fixed' || !node) return anchor
-      const p = worldPosition(node, doc.nodes)
-      return projectAttachment(node, { x: point.x - p.x, y: point.y - p.y })
-    }
-    const sourceAnchor = fixedEnd('source', a),
-      targetAnchor = fixedEnd('target', b)
-    for (const vertices of detours(doc, edge, path)) {
-      const route: DiagramEdge = { ...edge, routing: 'manual', vertices, sourceAnchor, targetAnchor }
+    for (const route of lineSeparationCandidates(doc, edge, path, others)) {
       if (crossesNode(doc, route)) continue
       const points = routePoints(doc, route)
+      if (routeEntersEndpoint(doc, route, points)) continue
       if (
         edge.routing === 'orthogonal' &&
         points
@@ -438,6 +433,43 @@ export function separateAiLines(doc: Diagram, ids: string[]) {
   if (!adjusted) throw Error('未找到能改善这些连线且避开其他图形的路径，请尝试缩小范围。')
 }
 
-function routeLength(path: Point[]) {
+export function lineSeparationCandidates(
+  doc: Diagram,
+  edge: DiagramEdge,
+  path: Point[],
+  others: DiagramEdge[],
+  tryNewAnchors = edge.kind === 'dfdFlow' || edge.routing === 'orthogonal',
+) {
+  const fixedEnd = (end: 'source' | 'target', point: Point) => {
+    const anchor = edge[`${end}Anchor`]
+    const node = doc.nodes.find((n) => n.id === edge[end])
+    if (edge.routing !== 'orthogonal' || anchor.mode === 'fixed' || !node) return anchor
+    const p = worldPosition(node, doc.nodes)
+    return projectAttachment(node, { x: point.x - p.x, y: point.y - p.y })
+  }
+  const sourceAnchor = fixedEnd('source', path[0])
+  const targetAnchor = fixedEnd('target', path.at(-1)!)
+  const candidates = detours(doc, edge, path).map((vertices): DiagramEdge => ({
+    ...edge,
+    routing: 'manual',
+    vertices,
+    sourceAnchor,
+    targetAnchor,
+  }))
+  if (tryNewAnchors && edge.kind !== 'freeLine' && others.length <= 65 && doc.nodes.length <= 60) {
+    const shapeEdges = others.filter((item) => item.kind !== 'freeLine' && !item.pendingRelation)
+    const alternative = { ...doc, edges: shapeEdges.map((item) => ({ ...item })) }
+    const boxes = doc.nodes.map((node) => ({ ...node, ...worldPosition(node, doc.nodes) }))
+    const columns = boxes.flatMap(({ x, width }) => [x - 46, x + width + 46])
+    const rows = boxes.flatMap(({ y, height }) => [y - 46, y + height + 46])
+    if (routeOrthogonal(alternative, columns, rows, new Set([edge.id]), true).fallbacks === 0) {
+      const routed = alternative.edges.find((item) => item.id === edge.id)
+      if (routed) candidates.unshift(routed)
+    }
+  }
+  return candidates
+}
+
+export function routeLength(path: Point[]) {
   return path.slice(1).reduce((total, p, i) => total + Math.hypot(p.x - path[i].x, p.y - path[i].y), 0)
 }

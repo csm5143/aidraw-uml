@@ -1,4 +1,7 @@
 import type { DiagramType } from '../core/model'
+import { explicitlyWantsDfdReview } from './dfd-review'
+import { erDiagramPattern, erImageRedraw } from '../core/er'
+import { dfdDiagramPattern, requestedDfdLevel } from '../core/dfd'
 
 const kinds = {
   用例图: 'usecase',
@@ -22,6 +25,41 @@ const kinds = {
 } as const
 
 export type ChatDiagram = { id: string; title: string; kind: DiagramType }
+
+export function targetChoiceIndex(prompt: string) {
+  const match = /^(?:我(?:想)?选|那就选|就选|选择|选|就是)?\s*第?\s*(\d{1,2}|[零一二两三四五六七八九十])\s*(?:个|张|幅|份)?\s*(?:图|吧|就行|就好)?[。！!，,\s]*$/u.exec(prompt.normalize('NFKC').trim())
+  if (!match) return
+  const numbers: Record<string, number> = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 }
+  return (numbers[match[1]] ?? Number(match[1])) - 1
+}
+
+export function shouldResolveChatScope(prompt: string, known: ChatDiagram[]) {
+  if (known.length < 2 || /^(?:请问|什么是|如何画|怎么画)|区别是什么/u.test(prompt.trim())) return false
+  const named = known.filter(({ title }) => prompt.includes(title))
+  return /(?:对照|比较|比一比|对不对得上|能对上吗|刚才那张|上一张|前面那张|另外那张|那两张|这两份|一起核对|分别看看)/u.test(prompt) ||
+    (named.length > 0 && /修|改|调整|评审|看看|检查/u.test(prompt) && !/当前(?:图|画布)|选中/u.test(prompt))
+}
+
+export function dfdDecompositionRequest(prompt: string, active?: ChatDiagram) {
+  if (/^(?:请\s*)?(?:什么是|怎么|如何|介绍)|区别/u.test(prompt)) return
+  const leading = prompt.split(/[，,。！？；\n]/u, 1)[0]
+  const level = requestedDfdLevel(prompt)
+  const action = /分解|展开|拆分/u
+  const numbered = /(?:^|[\s「“的把将]|加工|处理)(P?\d+(?:\.\d+)*)(?:\s*[号」”]|\s*(?:加工|处理|分解|展开|拆分|$))/iu.exec(leading)?.[1]
+  const named = /(?:加工|处理)(?:为|是)?\s*[「“]([^」”]+)[」”]|[「“]([^」”]+)[」”](?=\s*(?:加工|处理|分解|展开|拆分))/u.exec(leading)
+  const focus = numbered ?? named?.[1] ?? named?.[2]
+  if ((active?.kind === 'dfd' || dfdDiagramPattern.test(prompt)) && action.test(leading) && (focus || level === 'subprocess'))
+    return { title: undefined, current: true, requiresContext: true, process: focus ?? '' }
+  const target = level === 'level1'
+  const context = /上下文图|顶层(?:图|数据流图)|总图|[0０零]\s*[层级]/u.test(leading)
+  const command = /^(?:请(?:帮我|你)?\s*|帮我\s*)?(?:再|接着|继续|另外)?\s*(?:根据|参考|按|基于|画|生成|绘制|创建|新建|分解|把|将|展开)/u.test(prompt)
+  if (!command || level === 'context' || !((target && dfdDiagramPattern.test(prompt) && /画|生成|绘制|创建|新建|分解|展开/u.test(prompt)) ||
+      ((context || active?.kind === 'dfd') && /分解|展开/u.test(prompt) && (target || context)))) return
+  const title = /(?:根据|参考|依据|基于|按|把|将|分解|展开)\s*[「“《]([^」”》]+)[」”》]/u.exec(leading)?.[1]
+  const current = /(?:当前|这张|这份|刚才)(?:的)?\s*(?:上下文图|顶层(?:数据流)?图|数据流图|DFD|总图|(?:第\s*)?[0０零]\s*[层级](?:数据流)?图)/iu.test(leading)
+  const source = context && /根据|参考|依据|基于|按|分解|展开/u.test(prompt)
+  return { title, current, requiresContext: !!title || current || source }
+}
 
 function diagramReferenceRequest(
   prompt: string,
@@ -73,13 +111,16 @@ export function compositeComponentReferenceRequest(
 export function chatTarget(prompt: string, diagrams: ChatDiagram[], active?: ChatDiagram) {
   const text = prompt.trim()
   if (
+    explicitlyWantsDfdReview(text) ||
+    erImageRedraw(text) ||
+    dfdDecompositionRequest(text, active) ||
     objectClassReferenceRequest(text) ||
     communicationSequenceReferenceRequest(text) ||
     compositeComponentReferenceRequest(text)
   )
     return { action: 'new' as const }
   if (
-    /^(?:请(?:帮我|你)?\s*|帮我\s*)?(?:(?:先|再|另外|接着|还想|同时|也)\s*)?(?:(?:按|根据)(?:刚才|同一份|这份)?(?:的)?(?:附件|文件|材料|题目|需求)\s*(?:(?:再|接着|继续)\s*)?)?(?:画(?!布)|生成|绘制|创建|新建)/u.test(
+    /^(?:请(?:帮我|你)?\s*|帮我\s*)?(?:(?:先|再|另外|接着|还想|同时|也)\s*)?(?:(?:按|根据)(?:刚才|同一份|这份)?(?:的)?(?:附件|文件|材料|题目|需求)\s*(?:(?:再|接着|继续)\s*)?)?(?:直接\s*)?(?:画(?!布)|生成|绘制|创建|新建)/u.test(
       text,
     )
   )
@@ -94,14 +135,16 @@ export function chatTarget(prompt: string, diagrams: ChatDiagram[], active?: Cha
   let matches = candidates.filter(
     (d) => quoted.includes(d.title) || (scope !== head && scope.endsWith(d.title)),
   )
-  if (!matches.length && scope !== head && quoted.some((title) => !Object.hasOwn(kinds, title)))
+  if (!matches.length && scope !== head && quoted.some((title) => !Object.hasOwn(kinds, title) && !erDiagramPattern.test(title) && !dfdDiagramPattern.test(title)))
     return { action: 'missing' as const }
   if (!matches.length) {
-    const names = new Set(
+    const names = new Set<DiagramType>(
       Object.keys(kinds)
         .filter((name) => scope.includes(name))
         .map((name) => kinds[name as keyof typeof kinds]),
     )
+    if (erDiagramPattern.test(scope)) names.add('er')
+    if (dfdDiagramPattern.test(scope)) names.add('dfd')
     if (names.size > 1)
       return { action: 'choose' as const, diagrams: candidates.filter((d) => names.has(d.kind)) }
     matches = candidates.filter((d) => names.has(d.kind))
