@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ImportPlan } from '../persistence/import'
 import { ImportCommittedError } from '../persistence/import'
 import { diagramDefinitions } from '../core/uml'
+import { useDialogExit } from './useDialogExit'
 
 export function ImportDialog({
   plan,
@@ -9,17 +10,23 @@ export function ImportDialog({
   tabs,
   commit,
   close,
+  onImported = close,
 }: {
   plan: ImportPlan
   count?: number
   tabs?: number
   commit: () => Promise<void>
   close: () => void
+  onImported?: () => void
 }) {
   const [working, setWorking] = useState(false),
     [committed, setCommitted] = useState(false),
     [error, setError] = useState(''),
     dialog = useRef<HTMLDivElement>(null)
+  const { closing, dismiss } = useDialogExit(dialog)
+  const cancel = () => {
+    if (!working) dismiss(close)
+  }
   const full = count !== undefined && count + plan.documents.length > 100
   const tabsFull = plan.kind === 'single' && tabs !== undefined && tabs >= 5
   useEffect(() => {
@@ -30,11 +37,12 @@ export function ImportDialog({
   return (
     <div
       className="modal-backdrop"
+      data-dialog-scrim={closing ? 'closing' : 'open'}
       onKeyDown={(e) => {
         e.stopPropagation()
         if (e.key === 'Escape' && !working) {
           e.preventDefault()
-          close()
+          cancel()
         }
         if (e.key === 'Tab') {
           const items = Array.from(
@@ -52,10 +60,18 @@ export function ImportDialog({
         }
       }}
     >
-      <div ref={dialog} className="modal import-dialog" role="dialog" aria-modal="true" aria-label="导入预检">
+      <div
+        ref={dialog}
+        className="modal import-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="导入预检"
+        data-dialog-phase={closing ? 'closing' : 'open'}
+        inert={closing}
+      >
         <div className="modal-heading">
           <h2>导入图纸</h2>
-          <button className="button" disabled={working} onClick={close} aria-label="取消导入">
+          <button className="button" disabled={working} onClick={cancel} aria-label="取消导入">
             ×
           </button>
         </div>
@@ -65,7 +81,7 @@ export function ImportDialog({
         <p>将新增 {plan.documents.length} 张独立图纸，不覆盖已有图。</p>
         {count !== undefined && (
           <p className="subtle">
-            图纸库：{count} → {count + plan.documents.length} / 100（含回收站）
+            图纸库：{count} → {count + plan.documents.length} / 100
           </p>
         )}
         <div className="import-list">
@@ -97,19 +113,19 @@ export function ImportDialog({
           </p>
         )}
         <div className="modal-actions">
-          <button className="button" disabled={working} onClick={close}>
+          <button className="button" disabled={working} onClick={cancel}>
             {committed ? '关闭' : '取消'}
           </button>
           <button
             className="button primary"
             disabled={working || full || tabsFull || committed}
             onClick={async () => {
-              if (working) return
+              if (working || committed || closing) return
               setWorking(true)
               setError('')
               try {
                 await commit()
-                close()
+                dismiss(onImported)
               } catch (e) {
                 if (e instanceof ImportCommittedError) setCommitted(true)
                 setError(e instanceof Error ? e.message : '导入失败')

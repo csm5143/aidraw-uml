@@ -1,13 +1,7 @@
-import { ChevronDown } from 'lucide-react'
 import type { DragEvent } from 'react'
 import type { EditorEngine } from '../core/editor'
-import {
-  freeLinePresets,
-  type FreeLinePreset,
-  type FreeLineStyle,
-  type PaletteLine,
-} from '../core/free-lines'
-import { relationNames, type DiagramEdge } from '../core/model'
+import type { FreeLinePreset, FreeLineStyle, PaletteLine } from '../core/free-lines'
+import { relationToolName, type DiagramEdge } from '../core/model'
 import { NameField, NumberField } from './Fields'
 import { EdgeAppearance, EdgeLabelPosition, EdgeTypography, type PropertyTab } from './PropertyAppearance'
 import { PaletteItem } from './PaletteItem'
@@ -29,47 +23,42 @@ export function startLineDrag(event: DragEvent<HTMLButtonElement>, line: Palette
   event.dataTransfer.setDragImage(transparent, 0, 0)
 }
 
-export function FreeLinePalette({
-  search,
+export function FreeLinePaletteItems({
+  presets,
   onAdd,
   onDrag,
+  disabledNote,
 }: {
-  search: string
+  presets: readonly FreeLinePreset[]
   onAdd: (preset: FreeLinePreset) => void
   onDrag: (preset: FreeLinePreset | null) => void
+  disabledNote?: string
 }) {
-  const presets = freeLinePresets.filter((preset) => `自由线条 ${preset.name}`.includes(search))
-  if (!presets.length) return null
-  return (
-    <details className="palette-group free-line-library" open>
-      <summary className="palette-group-toggle">
-        <ChevronDown size={14} aria-hidden="true" />
-        自由线条
-      </summary>
-      <div className="palette-grid palette-group-content">
-        {presets.map((preset) => (
-          <PaletteItem
-            key={preset.name}
-            name={preset.name}
-            draggable
-            onClick={() => onAdd(preset)}
-            onDragStart={(event) => {
-              startLineDrag(event, preset)
-              onDrag(preset)
-            }}
-            onDragEnd={() => onDrag(null)}
-          >
-            <LinePreview
-              pattern={preset.style.pattern}
-              routing={preset.routing}
-              start={preset.style.start}
-              end={preset.style.end}
-            />
-          </PaletteItem>
-        ))}
-      </div>
-    </details>
-  )
+  return presets.map((preset) => (
+    <PaletteItem
+      key={preset.name}
+      name={preset.name}
+      draggable={!disabledNote}
+      aria-disabled={!!disabledNote || undefined}
+      note={disabledNote}
+      onClick={() => {
+        if (!disabledNote) onAdd(preset)
+      }}
+      onDragStart={(event) => {
+        if (disabledNote) return
+        startLineDrag(event, preset)
+        onDrag(preset)
+      }}
+      onDragEnd={() => onDrag(null)}
+    >
+      <LinePreview
+        pattern={preset.style.pattern}
+        routing={preset.routing}
+        start={preset.style.start}
+        end={preset.style.end}
+      />
+    </PaletteItem>
+  ))
 }
 
 export function FreeLineProperties({
@@ -93,7 +82,7 @@ export function FreeLineProperties({
     <>
       {edge.pendingRelation && (
         <div className="property-section">
-          <h4>{relationNames[edge.pendingRelation]} · 待连接</h4>
+          <h4>{relationToolName(edge.pendingRelation)} · 待连接</h4>
         </div>
       )}
       {tab === 'text' && (

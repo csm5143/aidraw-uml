@@ -2,6 +2,7 @@ import { SWIMLANE } from './swimlanes'
 import type { DiagramNode } from './model'
 import { fitDiamondLabel, verticalLabelRows, wrapLabel } from './text'
 import { commonPolygon, isCommonShape } from './common-shapes'
+import { listItems, tableLayout } from './common-content'
 import { lineDash } from './stroke'
 import { inkNodePoints, inkPath } from './freehand'
 import { packageContentHeight, packageTabHeight, packageTabWidth, packageTabLabel } from './package-notation'
@@ -274,6 +275,47 @@ function notationParts(n: DiagramNode, containsItems: boolean, portInward: boole
     if (body.length) txt(body.join('\n'), 12, 16 + titleHeight + f / 2, w - 24)
     return parts
   }
+  if (n.kind === 'hyperlink') {
+    const width = Math.max(20, w - 16)
+    txt(n.label, 8, f / 2 + 6, width, { fill: '#235ca6', textDecoration: 'underline' })
+    return parts
+  }
+  if (n.kind === 'stickyNote') {
+    rect(0, 0, w, h, { rx: 4 })
+    txt(n.label, 12, f / 2 + 10, w - 24)
+    return parts
+  }
+  if (n.kind === 'bulletList') {
+    let y = f / 2 + 8
+    for (const value of listItems(n.label)) {
+      txt('•', 8, y, 20)
+      txt(value, 24, y, w - 34)
+      y += wrapLabel(value, Math.max(20, w - 34), f).length * f * 1.4 + 2
+    }
+    return parts
+  }
+  if (n.kind === 'gridTable') {
+    const layout = tableLayout(n)
+    const extra = Math.max(0, h - layout.height) / layout.rows.length
+    rect(0, 0, w, h)
+    let y = 0
+    layout.rows.forEach((row, index) => {
+      if (index) path(`M0 ${y} H${w}`, { fill: 'none' })
+      row.forEach((value, column) => {
+        const x = column * layout.columnWidth
+        if (!index && column) path(`M${x} 0 V${h}`, { fill: 'none' })
+        if (value) txt(value, x + 8, y + f / 2 + 6, layout.columnWidth - 16, index ? {} : { fontWeight: 600 })
+      })
+      y += layout.heights[index] + extra
+    })
+    return parts
+  }
+  if (n.kind === 'titledFrame') {
+    rect(0, 0, w, h, { fill: 'none' })
+    path(`M0 ${Math.min(32, h / 2)} H${w}`, { fill: 'none' })
+    txt(n.label, 12, 16, w - 24, { fontWeight: 600 })
+    return parts
+  }
   if (isCommonShape(n.kind)) {
     const polygon = commonPolygon(n.kind)
     if (n.kind === 'database') {
@@ -297,11 +339,14 @@ function notationParts(n: DiagramNode, containsItems: boolean, portInward: boole
       })
       if (n.kind === 'subprocess') path(`M${w * 0.12} 0 V${h} M${w * 0.88} 0 V${h}`, { fill: 'none' })
     }
-    const labelWidth = w * (n.kind === 'triangle' ? 0.54 : n.kind === 'flowDiamond' ? 0.57 : 0.74)
+    const labelWidth =
+      w * (n.kind === 'star' ? 0.39 : n.kind === 'triangle' || n.kind === 'blockArrow' ? 0.54 : n.kind === 'flowDiamond' ? 0.57 : 0.74)
+    const labelX = n.kind === 'blockArrow' ? w * 0.35 : w / 2
     const lines = wrapLabel(n.label, labelWidth, f)
     const labelY =
+      n.kind === 'callout' ? h * 0.39 :
       n.kind === 'groupFrame' ? 16 : h * (n.kind === 'triangle' ? 0.69 : n.kind === 'database' ? 0.57 : 0.5)
-    txt(n.label, w / 2, labelY - (lines.length - 1) * f * 0.7, labelWidth, { textAnchor: 'middle' })
+    txt(n.label, labelX, labelY - (lines.length - 1) * f * 0.7, labelWidth, { textAnchor: 'middle' })
     return parts
   }
   if (n.lanes) {
@@ -438,7 +483,7 @@ function notationParts(n: DiagramNode, containsItems: boolean, portInward: boole
     }
     return parts
   }
-  if (n.kind === 'communicationParticipant') {
+  if (n.kind === 'communicationParticipant' || n.kind === 'activityObject') {
     rect(0, 0, w, h)
     const lines = wrapLabel(n.label, w - 20, f)
     txt(n.label, w / 2, h / 2 - (lines.length - 1) * f * 0.7, w - 20, { textAnchor: 'middle' })
@@ -543,6 +588,21 @@ function notationParts(n: DiagramNode, containsItems: boolean, portInward: boole
   return parts
 }
 export function contentSize(n: DiagramNode) {
+  if (n.kind === 'gridTable') {
+    const { width, height } = tableLayout(n)
+    return { width, height }
+  }
+  if (n.kind === 'bulletList') {
+    const items = listItems(n.label)
+    const lines = items.reduce((sum, item) => sum + wrapLabel(item, Math.max(20, n.width - 34), n.style.fontSize).length, 0)
+    return { width: n.width, height: Math.ceil(lines * n.style.fontSize * 1.4 + items.length * 2 + 14) }
+  }
+  if (n.kind === 'hyperlink' || n.kind === 'stickyNote' || n.kind === 'callout') {
+    const width = Math.max(20, n.width - (n.kind === 'hyperlink' ? 16 : 24))
+    const lines = wrapLabel(n.label, width, n.style.fontSize).length
+    const height = lines * n.style.fontSize * 1.4 + 16
+    return { width: n.width, height: Math.ceil(n.kind === 'callout' ? height / 0.78 : height) }
+  }
   if (n.kind === 'architectureLayer' || n.kind === 'architectureBox') {
     const { titleHeight, detailHeight, gap } = architectureText(n)
     return { width: n.width, height: Math.ceil(titleHeight + detailHeight + gap + 26) }

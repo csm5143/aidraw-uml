@@ -11,20 +11,42 @@ import {
 import { createPortal } from 'react-dom'
 
 type Preview = { anchor: HTMLButtonElement; name: string; icon: ReactNode; note?: string }
-type PreviewControls = { show: (preview: Preview) => void; hide: (anchor: HTMLButtonElement) => void }
+type PreviewControls = {
+  show: (preview: Preview) => void
+  hide: (anchor: HTMLButtonElement, crossingGap?: boolean) => void
+}
 
 const PreviewContext = createContext<PreviewControls | null>(null)
+const SampleContext = createContext(false)
+
+export function PaletteSampleGrid({ children }: { children: ReactNode }) {
+  return (
+    <SampleContext.Provider value={true}>
+      <div className="palette-samples">{children}</div>
+    </SampleContext.Provider>
+  )
+}
 
 export function PalettePreviews({ children }: { children: ReactNode }) {
   const [preview, setPreview] = useState<Preview>()
   const card = useRef<HTMLDivElement>(null)
+  const leaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const controls = useMemo<PreviewControls>(
     () => ({
-      show: setPreview,
-      hide: (anchor) => setPreview((current) => (current?.anchor === anchor ? undefined : current)),
+      show(next) {
+        clearTimeout(leaveTimer.current)
+        setPreview(next)
+      },
+      hide(anchor, crossingGap) {
+        clearTimeout(leaveTimer.current)
+        const hide = () => setPreview((current) => current?.anchor === anchor ? undefined : current)
+        if (crossingGap) leaveTimer.current = setTimeout(hide, 70)
+        else hide()
+      },
     }),
     [],
   )
+  useLayoutEffect(() => () => clearTimeout(leaveTimer.current), [])
   useLayoutEffect(() => {
     const popup = card.current
     if (!preview || !popup) return
@@ -38,7 +60,7 @@ export function PalettePreviews({ children }: { children: ReactNode }) {
     popup.style.left = Math.max(gap, Math.min(x, innerWidth - popup.offsetWidth - gap)) + 'px'
     popup.style.top = Math.max(gap, Math.min(y, innerHeight - popup.offsetHeight - gap)) + 'px'
 
-    const close = () => setPreview(undefined)
+    const close = () => controls.hide(preview.anchor)
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') close()
     }
@@ -50,7 +72,7 @@ export function PalettePreviews({ children }: { children: ReactNode }) {
       window.removeEventListener('resize', close)
       window.removeEventListener('keydown', escape)
     }
-  }, [preview])
+  }, [controls, preview])
 
   return (
     <PreviewContext.Provider value={controls}>
@@ -84,6 +106,14 @@ export function PaletteItem({
   children: ReactNode
 }) {
   const preview = useContext(PreviewContext)
+  if (useContext(SampleContext)) {
+    return (
+      <figure className="palette-sample">
+        <div>{children}</div>
+        <figcaption>{name}</figcaption>
+      </figure>
+    )
+  }
   const show = (anchor: HTMLButtonElement) => preview?.show({ anchor, name, note, icon: children })
   return (
     <button
@@ -94,7 +124,11 @@ export function PaletteItem({
       onPointerEnter={(event) => {
         if (event.pointerType !== 'touch' && !event.buttons) show(event.currentTarget)
       }}
-      onPointerLeave={(event) => preview?.hide(event.currentTarget)}
+      onPointerLeave={(event) => preview?.hide(event.currentTarget, !event.buttons)}
+      onPointerDown={(event) => {
+        preview?.hide(event.currentTarget)
+        button.onPointerDown?.(event)
+      }}
       onFocus={(event) => {
         if (event.currentTarget.matches(':focus-visible')) show(event.currentTarget)
       }}

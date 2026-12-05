@@ -62,6 +62,7 @@ export type AiCollectionBatch = Pick<AiCollectionPlan, 'title' | 'facts'> & {
   tasks: AiCollectionTask[]
   paused?: boolean
   rules?: string[]
+  delivery?: 'pending' | 'checked' | 'unavailable'
 }
 
 const aliases = {

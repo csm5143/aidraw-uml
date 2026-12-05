@@ -1,6 +1,16 @@
 import type { NodeKind, Point } from './model'
 
 export const commonShapes = {
+  cloud: ['云朵', 168, 104],
+  callout: ['气泡标注', 174, 96],
+  titledFrame: ['标题分组框', 320, 216],
+  step: ['步骤箭头', 152, 64],
+  stickyNote: ['便签备注', 180, 124],
+  hyperlink: ['链接文字', 156, 48],
+  bulletList: ['项目列表', 188, 102],
+  gridTable: ['通用表格', 264, 102],
+  trapezoid: ['梯形', 144, 76],
+  blockArrow: ['右箭头', 152, 80],
   rectangle: ['矩形', 144, 68],
   roundedRectangle: ['圆角矩形', 144, 68],
   ellipse: ['椭圆', 144, 76],
@@ -17,14 +27,110 @@ export const commonShapes = {
   preparation: ['准备', 148, 72],
   delay: ['延迟', 140, 72],
   triangle: ['三角形', 116, 92],
+  pentagon: ['五边形', 120, 112],
+  hexagon: ['六边形', 132, 112],
+  octagon: ['八边形', 116, 116],
+  star: ['五角星', 150, 144],
   offPage: ['跨页连接', 104, 90],
 } as const
 
 export type CommonShape = keyof typeof commonShapes
 export const commonShapeKinds = Object.keys(commonShapes) as CommonShape[]
 export const isCommonShape = (kind: NodeKind): kind is CommonShape => Object.hasOwn(commonShapes, kind)
+export const isGroupingFrame = (kind: NodeKind) => kind === 'groupFrame' || kind === 'titledFrame'
+export const isCommonAnnotation = (kind: NodeKind) =>
+  kind === 'callout' ||
+  kind === 'stickyNote' ||
+  kind === 'hyperlink' ||
+  kind === 'bulletList' ||
+  kind === 'gridTable'
+
+const cloudStart = [0.22, 0.83] as const
+const cloudCurves = [
+  [
+    [0.02, 0.88],
+    [0.01, 0.6],
+  ],
+  [
+    [0, 0.38],
+    [0.2, 0.36],
+  ],
+  [
+    [0.17, 0.08],
+    [0.38, 0.12],
+  ],
+  [
+    [0.56, 0],
+    [0.68, 0.22],
+  ],
+  [
+    [0.88, 0.08],
+    [0.91, 0.39],
+  ],
+  [
+    [1, 0.45],
+    [0.98, 0.67],
+  ],
+  [
+    [0.93, 0.88],
+    [0.76, 0.82],
+  ],
+  [
+    [0.59, 1],
+    [0.44, 0.87],
+  ],
+  [[0.3, 1], cloudStart],
+] as const
+// Use one outline for both the icon and attachment geometry.
+const cloudOutline = cloudCurves.flatMap(([control, end], index) => {
+  const start = index ? cloudCurves[index - 1][1] : cloudStart
+  return Array.from({ length: 8 }, (_, i): [number, number] => {
+    const t = i / 8
+    const a = (1 - t) ** 2,
+      b = 2 * (1 - t) * t,
+      c = t ** 2
+    return [start[0] * a + control[0] * b + end[0] * c, start[1] * a + control[1] * b + end[1] * c]
+  })
+})
 
 const outlines: Partial<Record<CommonShape, [number, number][]>> = {
+  cloud: cloudOutline,
+  pentagon: [[0.5, 0], [1, 0.38], [0.81, 1], [0.19, 1], [0, 0.38]],
+  hexagon: [[0.25, 0], [0.75, 0], [1, 0.5], [0.75, 1], [0.25, 1], [0, 0.5]],
+  octagon: [[0.29, 0], [0.71, 0], [1, 0.29], [1, 0.71], [0.71, 1], [0.29, 1], [0, 0.71], [0, 0.29]],
+  star: [[0.5, 0], [0.63, 0.36], [1, 0.38], [0.71, 0.63], [0.81, 1], [0.5, 0.78], [0.19, 1], [0.29, 0.63], [0, 0.38], [0.37, 0.36]],
+  callout: [
+    [0, 0],
+    [1, 0],
+    [1, 0.79],
+    [0.42, 0.79],
+    [0.22, 1],
+    [0.25, 0.79],
+    [0, 0.79],
+  ],
+  step: [
+    [0, 0],
+    [0.79, 0],
+    [1, 0.5],
+    [0.79, 1],
+    [0, 1],
+    [0.15, 0.5],
+  ],
+  trapezoid: [
+    [0.18, 0],
+    [0.82, 0],
+    [1, 1],
+    [0, 1],
+  ],
+  blockArrow: [
+    [0, 0.24],
+    [0.5, 0.24],
+    [0.5, 0],
+    [1, 0.5],
+    [0.5, 1],
+    [0.5, 0.76],
+    [0, 0.76],
+  ],
   flowData: [
     [0.13, 0],
     [1, 0],

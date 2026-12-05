@@ -254,6 +254,7 @@ export async function runV06() {
       e = active.engine.getSnapshot().document.edges[0]
     flushSync(() => active.engine.setSelection([e.id]))
     await tick()
+    await click('排列')
     assert(
       ui.querySelector('input[aria-label="消息位置 Y"]').max ===
         String(messageRange(active.engine.getSnapshot().document, e).max),
@@ -273,7 +274,10 @@ export async function runV06() {
       'top open shows import preflight with diagram type',
     )
     assert(JSON.stringify(store.data) === before, 'preflight does not write storage')
+    const preflight = ui.querySelector('.import-dialog')
     await click('取消')
+    await Promise.allSettled(preflight.getAnimations().map((animation) => animation.finished))
+    await tick()
     assert(ws.getSnapshot().items.length === count, 'cancel import creates no document')
     await upload(ui.querySelector('input[type=file]'), umlSample('class'))
     await click('确认导入')

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useDialogExit } from './useDialogExit'
 import { X, Download, RotateCcw, ShieldCheck } from 'lucide-react'
 import {
   repository,
@@ -34,6 +35,14 @@ export function RecoveryDialog({
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [loaded, setLoaded] = useState(false)
+  const panel = useRef<HTMLDivElement>(null)
+  const { closing, dismiss } = useDialogExit(panel)
+  const close = () => {
+    if (!busy) dismiss(onClose)
+  }
+  useLayoutEffect(() => {
+    panel.current?.querySelector('button')?.focus({ preventScroll: true })
+  }, [])
   useEffect(() => {
     let active = true
     const timer = setTimeout(() => {
@@ -68,10 +77,11 @@ export function RecoveryDialog({
     }
   }
   const recover = async (doc: Diagram) => {
+    if (busy || closing) return
     setBusy(true)
     try {
       await restore(doc)
-      onClose()
+      dismiss(onClose)
     } catch (e) {
       setError(e instanceof Error ? e.message : '恢复失败，原记录已保留')
     } finally {
@@ -79,9 +89,32 @@ export function RecoveryDialog({
     }
   }
   return (
-    <div className="modal-backdrop">
-      <div className="modal recovery-dialog" role="dialog" aria-modal="true" aria-label="本机存档">
-        <button className="tool modal-close" aria-label="关闭本机存档" disabled={busy} onClick={onClose}>
+    <div className="modal-backdrop" data-dialog-scrim={closing ? 'closing' : 'open'}>
+      <div
+        className="modal recovery-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="本机存档"
+        ref={panel}
+        data-dialog-phase={closing ? 'closing' : 'open'}
+        inert={closing}
+        onKeyDown={(event) => {
+          event.stopPropagation()
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            close()
+          } else if (event.key === 'Tab') {
+            const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
+            const first = buttons[0],
+              last = buttons[buttons.length - 1]
+            if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+              event.preventDefault()
+              ;(event.shiftKey ? last : first)?.focus()
+            }
+          }
+        }}
+      >
+        <button className="tool modal-close" aria-label="关闭本机存档" disabled={busy} onClick={close}>
           <X size={18} />
         </button>
         <span className="eyebrow">LOCAL RECOVERY</span>

@@ -66,14 +66,14 @@ export function validateSwimlanes(doc: Diagram) {
       if (Math.abs(n.width - n.lanes!.reduce((sum, l) => sum + l.width, 0)) > 0.001)
         throw Error('泳道总宽度必须等于各列之和')
       if (n.height < SWIMLANE.minimumHeight) throw Error('泳道高度不足')
-    } else if (doc.diagramType === 'activity' || n.laneId) {
+    } else if (n.laneId || (doc.diagramType === 'activity' && n.parentId)) {
       if (nodeDiagramType(n.kind) !== 'activity' || !!n.parentId !== !!n.laneId)
         throw Error('泳道父级与列归属必须同时存在')
       if (n.parentId) {
         const g = groups.find((g) => g.id === n.parentId)
         if (!g || !fitsLane(n, g, n.laneId!, n)) throw Error('泳道需要完整容纳内部图形，请调整列宽或位置')
       }
-    } else if (n.laneId) throw Error('此图种不支持泳道归属')
+    }
   }
   for (let i = 0; i < groups.length; i++)
     for (let j = i + 1; j < groups.length; j++) {

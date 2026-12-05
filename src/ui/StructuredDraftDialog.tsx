@@ -14,6 +14,8 @@ import {
 } from '../generation/structured-draft'
 import { CreatedDocumentError } from '../workspace/session'
 import { GenerationPreview } from './GenerationPreview'
+import { useViewChange } from './change-feedback'
+import { useDialogExit } from './useDialogExit'
 
 const drafts = {
   class: {
@@ -63,6 +65,13 @@ export function StructuredDraftDialog({
   const [previewError, setPreviewError] = useState('')
   const [busy, setBusy] = useState(false)
   const { text, createdId } = form
+  const { closing, dismiss } = useDialogExit(root)
+  const close = () => dismiss(onClose)
+  useViewChange(
+    root,
+    createdId ? 'created' : candidate ? 'preview' : 'edit',
+    '.activity-created, .generation-review, .generation-form',
+  )
   const { name, description, sample, compile } = drafts[kind]
   useEffect(() => {
     const prior = document.activeElement as HTMLElement | null
@@ -95,6 +104,7 @@ export function StructuredDraftDialog({
     try {
       if (createdId) await onOpenCreated(createdId)
       else if (candidate) await onCreate(candidate)
+      close()
     } catch (e) {
       if (e instanceof CreatedDocumentError) onChange({ ...form, createdId: e.createdId })
       else setError(e instanceof Error ? e.message : '保存失败，请再试一次。')
@@ -104,10 +114,12 @@ export function StructuredDraftDialog({
     }
   }
   return (
-    <div className="modal-backdrop generation-backdrop">
+    <div className="modal-backdrop generation-backdrop" data-dialog-scrim={closing ? 'closing' : 'open'}>
       <div
         ref={root}
         className="generation-dialog activity-dialog structured-draft-dialog"
+        data-dialog-phase={closing ? 'closing' : 'open'}
+        inert={closing}
         role="dialog"
         aria-modal="true"
         aria-labelledby="structured-draft-title"
@@ -120,7 +132,7 @@ export function StructuredDraftDialog({
         onKeyDown={(event) => {
           event.stopPropagation()
           if (event.nativeEvent.isComposing || event.keyCode === 229 || composing.current) return
-          if (event.key === 'Escape' && !busy) onClose()
+          if (event.key === 'Escape' && !busy) close()
           if (event.key !== 'Tab') return
           const tabStops = Array.from(
             root.current!.querySelectorAll<HTMLElement>('button:not(:disabled), textarea:not(:disabled)'),
@@ -143,7 +155,7 @@ export function StructuredDraftDialog({
             type="button"
             disabled={busy}
             aria-label={`关闭${name}起稿`}
-            onClick={onClose}
+            onClick={close}
           >
             <X size={18} />
           </button>
@@ -225,7 +237,7 @@ export function StructuredDraftDialog({
           )}
           <div>
             {createdId ? (
-              <button className="button" type="button" disabled={busy} onClick={onClose}>
+              <button className="button" type="button" disabled={busy} onClick={close}>
                 关闭
               </button>
             ) : candidate ? (
@@ -241,7 +253,7 @@ export function StructuredDraftDialog({
                 返回修改
               </button>
             ) : (
-              <button className="button" type="button" onClick={onClose}>
+              <button className="button" type="button" onClick={close}>
                 关闭
               </button>
             )}

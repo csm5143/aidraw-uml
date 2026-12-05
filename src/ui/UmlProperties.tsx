@@ -824,14 +824,16 @@ export function UmlEdgeProperties({
                 if (!node || !hasErCardinality(edge, node.kind)) return null
                 const label = end === 'source' ? '起点' : '终点'
                 const key = `${end}Multiplicity` as const
+                const presets: readonly string[] = edge.kind === 'erParticipation' ? chenCardinalities : erCardinalities
+                const current = edge[key]
                 return (
                   <div key={end}>
                     <label className="select-label">
                       {label}基数 · {node.label}
                       <select aria-label={label + '基数'} value={edge[key] ?? ''} onChange={(event) => run(() => update({ [key]: event.target.value || undefined }))}>
                         <option value="">待确认</option>
-                        {(edge.kind === 'erParticipation' ? chenCardinalities : erCardinalities)
-                          .map((value) => <option key={value}>{value}</option>)}
+                        {current && !presets.includes(current) && <option>{current}</option>}
+                        {presets.map((value) => <option key={value}>{value}</option>)}
                       </select>
                     </label>
                     {field(label + '角色', `${end}Role`)}

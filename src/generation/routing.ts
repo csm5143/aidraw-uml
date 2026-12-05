@@ -1,6 +1,7 @@
-import { pathPoints, presetAnchor, samePoint } from '../core/geometry'
-import { worldPosition, type Diagram, type DiagramEdge, type Point } from '../core/model'
+import { pathPoints, presetAnchor, projectAttachment, samePoint } from '../core/geometry'
+import { worldPosition, type Diagram, type DiagramEdge, type DiagramNode, type Point } from '../core/model'
 import { crossesNode } from '../core/checks'
+import { inspectRouteCaptions } from '../core/orthogonal-layout'
 import { routeSpacing } from '../core/route-spacing'
 export { crossesNode } from '../core/checks'
 
@@ -57,10 +58,10 @@ function route(doc: Diagram, edge: DiagramEdge) {
   const lines = points.slice(1).map((p, i) => [points[i], p] as const)
   const cost =
     lines.reduce((length, [a, b]) => length + magnitude(vector(a, b)), 0) + edge.vertices.length * 22
-  return { edge, lines, cost }
+  return { edge, points, lines, cost }
 }
 
-function alternatives(doc: Diagram, edge: DiagramEdge) {
+function associationAlternatives(doc: Diagram, edge: DiagramEdge) {
   const a = doc.nodes.find((n) => n.id === edge.source)!,
     b = doc.nodes.find((n) => n.id === edge.target)!
   const ap = worldPosition(a, doc.nodes),
@@ -116,14 +117,77 @@ function alternatives(doc: Diagram, edge: DiagramEdge) {
     .map((candidate) => route(doc, candidate))
 }
 
-export function routeAssociations(doc: Diagram, only?: ReadonlySet<string>) {
-  const paths = doc.edges.map((edge) => route(doc, edge))
-  const choices = doc.edges.map((edge) =>
-    edge.kind === 'association' && (!only || only.has(edge.id)) ? alternatives(doc, edge) : [],
+function isUseCaseDependency(edge: DiagramEdge) {
+  return edge.kind === 'include' || edge.kind === 'extend'
+}
+
+function dependencyAlternatives(doc: Diagram, edge: DiagramEdge) {
+  const from = doc.nodes.find((node) => node.id === edge.source)!
+  const to = doc.nodes.find((node) => node.id === edge.target)!
+  const frame = doc.nodes.find(
+    (node) => node.kind === 'boundary' && node.id === from.parentId && node.id === to.parentId,
   )
-  // Start with legal paths, then let each association consider routes already chosen for its neighbors.
+  const bounds = doc.nodes
+    .filter((node) => node.kind === 'usecase' || node.kind === 'actor')
+    .map((node) => ({ ...worldPosition(node, doc.nodes), width: node.width, height: node.height }))
+  const candidates: ReturnType<typeof route>[] = []
+  const add = (candidate: DiagramEdge) => {
+    const path = route(doc, candidate)
+    if (
+      frame &&
+      path.points.some(
+        ({ x, y }) => x < frame.x + 8 || x > frame.x + frame.width - 8 ||
+          y < frame.y + 40 || y > frame.y + frame.height - 8,
+      )
+    )
+      return
+    if (!crossesNode(doc, candidate, path.points)) candidates.push(path)
+  }
+  add(edge)
+  // Try nearby channels alongside the ellipses, with distinct attachment points and parallel gaps.
+  for (const [axis, inset, size] of [['x', 'y', 'width'], ['y', 'x', 'height']] as const) {
+    const insetSize = inset === 'x' ? 'width' : 'height'
+    for (const direction of [-1, 1]) {
+      const anchor = (node: DiagramNode, offset: number) => {
+        const side = node[size] * (direction === 1 ? 1 : 0)
+        const position = node[insetSize] * (0.5 + offset)
+        return projectAttachment(node, axis === 'x' ? { x: side, y: position } : { x: position, y: side })
+      }
+      for (const offset of [0, -0.22, 0.22]) {
+        const sourceAnchor = anchor(from, offset)
+        const targetAnchor = anchor(to, offset)
+        const [start, end] = pathPoints(doc, edge.source, edge.target, sourceAnchor, targetAnchor, [])
+        if (Math.abs(start[inset] - end[inset]) < 1) continue
+        const low = Math.min(start[inset], end[inset]) - 4
+        const high = Math.max(start[inset], end[inset]) + 4
+        const channels = bounds.filter((box) => box[inset] <= high && box[inset] + box[insetSize] >= low)
+        const sides = channels.map((box) => box[axis] + (direction === 1 ? box[size] : 0))
+        const outer = direction === 1 ? Math.max(...sides) : Math.min(...sides)
+        for (const position of new Set([start[axis], end[axis], outer])) {
+          for (const gap of [16, 16 + routeSpacing, 16 + routeSpacing * 2]) {
+            const lane = position + direction * gap
+            if ((lane - start[axis]) * direction < 12 || (lane - end[axis]) * direction < 12) continue
+            const vertices = [{ ...start, [axis]: lane }, { ...end, [axis]: lane }]
+            add({ ...edge, sourceAnchor, targetAnchor, vertices, routing: 'manual' })
+          }
+        }
+      }
+    }
+  }
+  return candidates
+}
+
+export function routeUseCaseRelations(doc: Diagram, only?: ReadonlySet<string>): string[] {
+  const paths = doc.edges.map((edge) => route(doc, edge))
+  const dependencies = doc.edges.filter((edge) => isUseCaseDependency(edge) && (!only || only.has(edge.id)))
+  const choices = doc.edges.map((edge) => {
+    if (only && !only.has(edge.id)) return []
+    if (edge.kind === 'association') return associationAlternatives(doc, edge)
+    return isUseCaseDependency(edge) ? dependencyAlternatives(doc, edge) : []
+  })
+  // Start with legal paths, then compare each relation with the chosen paths of its neighbors.
   for (const [i, candidates] of choices.entries()) {
-    if (candidates.length && crossesNode(doc, paths[i].edge))
+    if (candidates.length && crossesNode(doc, paths[i].edge, paths[i].points))
       paths[i] = candidates.reduce((a, b) => (a.cost <= b.cost ? a : b))
   }
   for (let pass = 0; pass < 2; pass++) {
@@ -145,4 +209,13 @@ export function routeAssociations(doc: Diagram, only?: ReadonlySet<string>) {
     }
   }
   for (const [i, path] of paths.entries()) Object.assign(doc.edges[i], path.edge)
+  if (!dependencies.length) return []
+  const byId = new Map(paths.map(({ edge, points }) => [edge.id, points]))
+  let crowded = inspectRouteCaptions(doc, byId)
+  for (const edge of dependencies) {
+    if (crowded.includes(edge.id)) crowded = inspectRouteCaptions(doc, byId, edge.id)
+  }
+  return dependencies.some(({ id }) => crowded.includes(id))
+    ? ['部分包含或扩展关系的标注空间不足，可在应用后拖动标签']
+    : []
 }

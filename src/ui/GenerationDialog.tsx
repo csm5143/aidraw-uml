@@ -9,6 +9,8 @@ import { GENERATION_LIMITS, decodeSpec, type UseCaseSpec, type SpecRelation } fr
 import { campusSpec, librarySpec } from '../generation/samples'
 import { baselineOf, matchesBaseline, type Baseline } from '../generation/session'
 import { GenerationPreview } from './GenerationPreview'
+import { useAddedRow, useViewChange } from './change-feedback'
+import { useDialogExit } from './useDialogExit'
 
 type Preview = { candidate: Candidate; baseline: Baseline }
 export function GenerationDialog({
@@ -44,6 +46,9 @@ export function GenerationDialog({
     adopting = useRef(false),
     request = useRef(0),
     timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const { closing, dismiss } = useDialogExit(root)
+  const markAdded = useAddedRow(root)
+  useViewChange(root, preview ? 'preview' : 'edit', '.generation-review, .generation-form')
   const all = [...draft.actors, ...draft.usecases],
     stale = !!preview && !matchesBaseline(snapshot.document, preview.baseline)
   const close = () => {
@@ -54,7 +59,7 @@ export function GenerationDialog({
     }
     request.current++
     clearTimeout(timer.current)
-    onClose()
+    dismiss(onClose)
   }
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null
@@ -126,9 +131,11 @@ export function GenerationDialog({
           ),
     })
   return (
-    <div className="modal-backdrop generation-backdrop">
+    <div className="modal-backdrop generation-backdrop" data-dialog-scrim={closing ? 'closing' : 'open'}>
       <div
         className="generation-dialog"
+        data-dialog-phase={closing ? 'closing' : 'open'}
+        inert={closing}
         ref={root}
         role="dialog"
         aria-modal="true"
@@ -172,7 +179,7 @@ export function GenerationDialog({
             <h2 id="generation-title">{preview ? '检查候选用例图' : '填写结构，自动排版'}</h2>
             <p>填写参与者、用例和关系，自动排版。</p>
           </div>
-          <button type="button" className="tool" aria-label="关闭结构排版" onClick={close}>
+          <button type="button" className="tool" aria-label="关闭结构排版" data-close-draft onClick={close}>
             <X size={20} />
           </button>
         </header>
@@ -287,7 +294,10 @@ export function GenerationDialog({
                   type="button"
                   className="button"
                   disabled={draft.actors.length >= GENERATION_LIMITS.actors}
-                  onClick={() => change({ ...draft, actors: [...draft.actors, { id: newId(), name: '' }] })}
+                  onClick={() => {
+                    markAdded('.generation-actors > :last-child')
+                    change({ ...draft, actors: [...draft.actors, { id: newId(), name: '' }] })
+                  }}
                 >
                   <Plus size={14} />
                   添加参与者
@@ -334,9 +344,10 @@ export function GenerationDialog({
                   type="button"
                   className="button"
                   disabled={draft.usecases.length >= GENERATION_LIMITS.usecases}
-                  onClick={() =>
+                  onClick={() => {
+                    markAdded('.generation-usecase:last-child')
                     change({ ...draft, usecases: [...draft.usecases, { id: newId(), name: '' }] })
-                  }
+                  }}
                 >
                   <Plus size={14} />
                   添加用例
@@ -408,7 +419,8 @@ export function GenerationDialog({
                   disabled={
                     draft.relations.length >= GENERATION_LIMITS.relations || draft.usecases.length < 2
                   }
-                  onClick={() =>
+                  onClick={() => {
+                    markAdded('.generation-relation:last-of-type')
                     change({
                       ...draft,
                       relations: [
@@ -416,7 +428,7 @@ export function GenerationDialog({
                         { kind: 'include', source: draft.usecases[0].id, target: draft.usecases[1].id },
                       ],
                     })
-                  }
+                  }}
                 >
                   <Plus size={14} />
                   添加关系
@@ -586,7 +598,7 @@ export function GenerationDialog({
                       setWorking(true)
                       try {
                         await onApply(preview.candidate, preview.baseline)
-                        onClose()
+                        dismiss(onClose)
                       } catch (e) {
                         setError(e instanceof Error ? e.message : '应用失败')
                       } finally {
@@ -609,7 +621,7 @@ export function GenerationDialog({
                         try {
                           if (createdId) await onOpenCreated?.(createdId)
                           else await onCreate(preview.candidate)
-                          onClose()
+                          dismiss(onClose)
                         } catch (e) {
                           if (e instanceof CreatedDocumentError) setCreatedId(e.createdId)
                           setError(e instanceof Error ? e.message : '新图创建失败')

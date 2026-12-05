@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
+import { useDisplayedMenu } from './useDisplayedMenu'
+import { useDialogExit } from './useDialogExit'
 import {
   ArrowLeft,
   ArrowRight,
@@ -7,6 +9,7 @@ import {
   ChevronDown,
   Copy,
   Folder,
+  FolderOpen,
   Pencil,
   Plus,
   Trash2,
@@ -15,7 +18,6 @@ import {
 } from 'lucide-react'
 import { WORKSPACE_TAB_LIMIT } from '../persistence/library'
 import { hasDraftContent, type DiagramSession, type WorkspaceSession } from '../workspace/session'
-import { diagramDefinitions } from '../core/uml'
 
 type Drop = { id: string; side: 'before' | 'after' }
 const tabDragType = 'application/x-aidraw-document-tab'
@@ -26,6 +28,7 @@ type CollectionMenu = {
   anchor: HTMLElement
   left: number
   bottom: number
+  width: number
   pinned: boolean
 }
 
@@ -33,16 +36,17 @@ export function DocumentTabs({
   workspace,
   tabs,
   activeId,
+  scrollLeft,
   run,
 }: {
   workspace: WorkspaceSession
   tabs: DiagramSession[]
   activeId?: string
+  scrollLeft: RefObject<number>
   run: (fn: () => unknown) => void
 }) {
   const strip = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
-  const renameRef = useRef<HTMLDialogElement>(null)
   const collectionRef = useRef<HTMLDivElement>(null)
   const enterTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const leaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -51,9 +55,10 @@ export function DocumentTabs({
   const [dragging, setDragging] = useState<string>()
   const [drop, setDrop] = useState<Drop>()
   const [menu, setMenu] = useState<{ id: string; left: number; bottom: number; anchor: HTMLElement }>()
-  const [rename, setRename] = useState<{ id: string; name: string; error?: string }>()
-  const [renaming, setRenaming] = useState(false)
-  const targeted = tabs.find(({ id }) => id === menu?.id)
+  const [rename, setRename] = useState<{ id: string; name: string }>()
+  const sheetPopup = useDisplayedMenu(menu, menuRef)
+  const folderPopup = useDisplayedMenu(collectionMenu, collectionRef)
+  const targeted = tabs.find(({ id }) => id === sheetPopup?.id)
   const targetIndex = targeted ? tabs.indexOf(targeted) : -1
   const limit = tabs.length >= WORKSPACE_TAB_LIMIT
   const writable = workspace.writable
@@ -61,7 +66,7 @@ export function DocumentTabs({
     .getSnapshot()
     .items.filter((entry) => !entry.trashedAt && !entry.protected && !entry.unavailable)
   const collectionRows = entries
-    .filter((entry) => collectionMenu && entry.collection?.id === collectionMenu.id)
+    .filter((entry) => folderPopup && entry.collection?.id === folderPopup.id)
     .sort((a, b) => a.collection!.position - b.collection!.position)
 
   function stopCollectionTimers() {
@@ -76,6 +81,7 @@ export function DocumentTabs({
     stopCollectionTimers()
     const rect = anchor.getBoundingClientRect()
     if (!rect.width) return
+    const width = Math.min(324, window.innerWidth - 16)
     setMenu(undefined)
     setCollectionMenu((previous) => {
       if (!pin && previous?.pinned) return previous
@@ -85,14 +91,17 @@ export function DocumentTabs({
         tabId,
         anchor,
         pinned: pin,
-        left: Math.max(8, Math.min(window.innerWidth - Math.min(332, window.innerWidth - 16) - 8, rect.left)),
-        bottom: window.innerHeight - rect.top + 5,
+        left: Math.max(8, Math.min(window.innerWidth - width - 8, rect.left)),
+        bottom: window.innerHeight - rect.top + 6,
+        width,
       }
     })
     if (focus)
-      requestAnimationFrame(() =>
-        collectionRef.current?.querySelector<HTMLElement>('[aria-current="true"], button')?.focus(),
-      )
+      requestAnimationFrame(() => {
+        const popup = collectionRef.current
+        const row = popup?.querySelector<HTMLElement>('[aria-current="true"]') ?? popup?.querySelector('button')
+        row?.focus()
+      })
   }
   function leaveCollection() {
     stopCollectionTimers()
@@ -102,6 +111,10 @@ export function DocumentTabs({
     )
   }
   useEffect(() => () => stopCollectionTimers(), [])
+  const collectionId = collectionMenu?.id
+  useLayoutEffect(() => {
+    if (collectionId) collectionRef.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest' })
+  }, [collectionId, activeId])
   useEffect(() => {
     if (!collectionMenu) return
     const outside = (event: PointerEvent) => {
@@ -114,7 +127,7 @@ export function DocumentTabs({
     }
     const cancel = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape') return
-      if (collectionMenu.pinned) collectionMenu.anchor.querySelector<HTMLElement>('.tab-open')?.focus()
+      if (collectionMenu.pinned) collectionMenu.anchor.focus()
       closeCollectionMenu()
       event.stopPropagation()
     }
@@ -132,11 +145,23 @@ export function DocumentTabs({
     requestAnimationFrame(() =>
       host?.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(id)}"]`)?.focus(),
     )
-  useEffect(() => {
-    strip.current
-      ?.querySelector('[aria-selected="true"]')
-      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [activeId])
+  useLayoutEffect(() => {
+    const list = strip.current
+    if (!list) return
+    list.scrollLeft = scrollLeft.current
+    const reveal = () => {
+      const tab = list.querySelector('.document-tab.selected')
+      if (!tab) return
+      const clip = list.getBoundingClientRect()
+      const bounds = tab.getBoundingClientRect()
+      if (bounds.left < clip.left) list.scrollLeft += bounds.left - clip.left
+      else if (bounds.right > clip.right) list.scrollLeft += bounds.right - clip.right
+    }
+    reveal()
+    const observer = new ResizeObserver(reveal)
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [activeId, scrollLeft])
   useEffect(() => {
     if (!menu) return
     menuRef.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
@@ -156,12 +181,6 @@ export function DocumentTabs({
       window.removeEventListener('resize', reset)
     }
   }, [menu])
-  useEffect(() => {
-    if (renameRef.current && rename && !renameRef.current.open) {
-      renameRef.current.showModal()
-      renameRef.current.querySelector('input')?.select()
-    }
-  }, [rename])
 
   function showMenu(id: string, anchor: HTMLElement) {
     closeCollectionMenu()
@@ -173,7 +192,7 @@ export function DocumentTabs({
     setMenu({
       id,
       anchor,
-      left: Math.max(8, Math.min(window.innerWidth - 186, rect.left)),
+      left: Math.max(8, Math.min(window.innerWidth - 174, rect.right - 166)),
       bottom: Math.max(8, window.innerHeight - rect.top + 6),
     })
   }
@@ -227,24 +246,13 @@ export function DocumentTabs({
   const portalHost = strip.current?.closest('.workspace-root')
   return (
     <div className="document-switcher">
-      <button
-        className="tool studio-new"
-        type="button"
-        aria-label="新建图纸"
-        title={limit ? '最多同时打开 5 张图纸' : '新建图纸'}
-        disabled={limit}
-        data-activity-return
-        data-structured-return
-        onClick={() => run(() => workspace.createDraft())}
-      >
-        <Plus size={16} aria-hidden="true" />
-      </button>
       <div
         className="document-tab-list"
         ref={strip}
         role="tablist"
         aria-label="已打开的图纸"
-        onScroll={() => {
+        onScroll={(event) => {
+          scrollLeft.current = event.currentTarget.scrollLeft
           setMenu(undefined)
           closeCollectionMenu()
         }}
@@ -255,21 +263,14 @@ export function DocumentTabs({
           const collection = entries.find((entry) => entry.id === tab.id)?.collection
           return (
             <div
-              className={`document-tab${active ? ' selected' : ''}`}
+              className={`document-tab${collection ? ' collection-tab' : ''}${active ? ' selected' : ''}`}
               key={collection ? `collection:${collection.id}` : tab.id}
               role="presentation"
               draggable={tabs.length > 1}
               data-dragging={dragging === tab.id || undefined}
               data-drop={drop?.id === tab.id ? drop.side : undefined}
-              onPointerEnter={(event) => {
-                if (!collection || event.pointerType === 'touch') return
-                stopCollectionTimers()
-                const anchor = event.currentTarget
-                enterTimer.current = setTimeout(() => showCollection(collection.id, tab.id, anchor), 120)
-              }}
-              onPointerLeave={collection ? leaveCollection : undefined}
               onDragStart={(event) => {
-                if (event.target instanceof Element && event.target.closest('.tab-menu-trigger')) {
+                if (event.target instanceof Element && event.target.closest('.tab-menu-trigger, .tab-collection-trigger')) {
                   event.preventDefault()
                   return
                 }
@@ -309,84 +310,78 @@ export function DocumentTabs({
               onDragEnd={endDrag}
               onContextMenu={(event) => {
                 event.preventDefault()
-                if (collection) {
-                  showCollection(collection.id, tab.id, event.currentTarget, true, true)
-                  return
+                const folder = (event.target as Element).closest<HTMLElement>('.tab-collection-trigger')
+                if (collection && folder) showCollection(collection.id, tab.id, folder, true, true)
+                else {
+                  const arrow = event.currentTarget.querySelector<HTMLElement>('.tab-menu-trigger')
+                  if (arrow) showMenu(tab.id, arrow)
                 }
-                const anchor = event.currentTarget.querySelector<HTMLElement>('.tab-menu-trigger, .tab-open')
-                if (anchor) showMenu(tab.id, anchor)
               }}
             >
-              <button
-                className="tab-open"
-                type="button"
-                role="tab"
-                data-tab-id={tab.id}
-                aria-selected={active}
-                aria-haspopup={collection ? 'dialog' : undefined}
-                aria-expanded={collection ? collectionMenu?.id === collection.id : undefined}
-                tabIndex={active ? 0 : -1}
-                title={collection ? `${collection.title} · ${title}` : title}
-                onClick={(event) =>
-                  collection && event.currentTarget.parentElement
-                    ? showCollection(
-                        collection.id,
-                        tab.id,
-                        event.currentTarget.parentElement,
-                        true,
-                        event.detail === 0,
-                      )
-                    : select(tab.id)
-                }
-                onKeyDown={(event) => {
-                  if (collection && event.key === 'ArrowDown' && event.currentTarget.parentElement) {
-                    event.preventDefault()
-                    if (collectionMenu?.id === collection.id && collectionMenu.pinned)
-                      collectionRef.current?.querySelector<HTMLElement>('button')?.focus()
-                    else showCollection(collection.id, tab.id, event.currentTarget.parentElement, true, true)
-                    return
-                  }
-                  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-                    event.preventDefault()
-                    if (collection && event.currentTarget.parentElement)
-                      showCollection(collection.id, tab.id, event.currentTarget.parentElement, true, true)
-                    else showMenu(tab.id, event.currentTarget)
-                    return
-                  }
-                  const next =
-                    event.key === 'Home'
-                      ? tabs[0]
-                      : event.key === 'End'
-                        ? tabs.at(-1)
-                        : event.key === 'ArrowLeft'
-                          ? tabs[(index - 1 + tabs.length) % tabs.length]
-                          : event.key === 'ArrowRight'
-                            ? tabs[(index + 1) % tabs.length]
-                            : undefined
-                  if (next) {
-                    event.preventDefault()
-                    select(next.id, true)
-                  }
-                }}
-              >
-                {collection ? (
-                  <Folder size={14} aria-hidden="true" />
-                ) : (
-                  <Workflow size={14} aria-hidden="true" />
-                )}
-                <span>
-                  {collection ? (
-                    <>
-                      <b>{collection.title}</b>
-                      <small> · {title}</small>
-                    </>
-                  ) : (
-                    title
-                  )}
-                </span>
-                {collection && <ChevronDown size={13} aria-hidden="true" />}
-              </button>
-              {active && !collection && (
+              {collection && (
+                <button
+                  className="tab-collection-trigger"
+                  type="button"
+                  title={collection.title}
+                  aria-label={`查看文件夹：${collection.title}`}
+                  aria-haspopup="dialog"
+                  aria-expanded={collectionMenu?.id === collection.id}
+                  onPointerEnter={(event) => {
+                    if (event.pointerType === 'touch') return
+                    const anchor = event.currentTarget
+                    stopCollectionTimers()
+                    enterTimer.current = setTimeout(() => showCollection(collection.id, tab.id, anchor), 120)
+                  }}
+                  onPointerLeave={leaveCollection}
+                  onClick={(event) => showCollection(collection.id, tab.id, event.currentTarget, true, event.detail === 0)}
+                >
+                  {collectionMenu?.id === collection.id ? <FolderOpen size={16} /> : <Folder size={16} />}
+                </button>
+              )}
+              <div className="tab-sheet">
+                <button
+                  className="tab-open"
+                  type="button"
+                  role="tab"
+                  data-tab-id={tab.id}
+                  aria-label={collection ? `${title}，${collection.title}` : title}
+                  aria-selected={active}
+                  tabIndex={active ? 0 : -1}
+                  title={title}
+                  onClick={() => select(tab.id)}
+                  onKeyDown={(event) => {
+                    if (collection && event.key === 'ArrowDown') {
+                      event.preventDefault()
+                      const folder = event.currentTarget.closest('.document-tab')?.querySelector<HTMLElement>('.tab-collection-trigger')
+                      if (collectionMenu?.pinned && collectionMenu.id === collection.id)
+                        collectionRef.current?.querySelector<HTMLElement>('button')?.focus()
+                      else if (folder) showCollection(collection.id, tab.id, folder, true, true)
+                      return
+                    }
+                    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                      event.preventDefault()
+                      showMenu(tab.id, event.currentTarget)
+                      return
+                    }
+                    const next =
+                      event.key === 'Home'
+                        ? tabs[0]
+                        : event.key === 'End'
+                          ? tabs.at(-1)
+                          : event.key === 'ArrowLeft'
+                            ? tabs[(index - 1 + tabs.length) % tabs.length]
+                            : event.key === 'ArrowRight'
+                              ? tabs[(index + 1) % tabs.length]
+                              : undefined
+                    if (next) {
+                      event.preventDefault()
+                      select(next.id, true)
+                    }
+                  }}
+                >
+                  {!collection && <Workflow size={14} aria-hidden="true" />}
+                  <span className="tab-sheet-name">{title}</span>
+                </button>
                 <button
                   className="tab-menu-trigger"
                   type="button"
@@ -396,28 +391,47 @@ export function DocumentTabs({
                   aria-expanded={menu?.id === tab.id}
                   onClick={(event) => showMenu(tab.id, event.currentTarget)}
                 >
-                  <ChevronDown size={13} aria-hidden="true" />
+                  <ChevronDown size={14} aria-hidden="true" />
                 </button>
-              )}
+              </div>
             </div>
           )
         })}
       </div>
+      <button
+        className="tool studio-new"
+        type="button"
+        aria-label="新建图纸"
+        title={limit ? '最多同时打开 5 张图纸' : '新建图纸'}
+        disabled={limit}
+        data-activity-return
+        data-structured-return
+        onClick={() => run(() => workspace.createDraft())}
+      >
+        <Plus size={16} aria-hidden="true" />
+      </button>
       {portalHost &&
-        collectionMenu &&
+        folderPopup &&
         collectionRows.length > 0 &&
         createPortal(
           <div
             className="document-tab-menu document-collection-popover"
+            data-menu-open={!!collectionMenu}
+            inert={!collectionMenu}
             ref={collectionRef}
             role="dialog"
             aria-label={`${collectionRows[0].collection?.title}的图纸`}
-            style={{ left: collectionMenu.left, bottom: collectionMenu.bottom }}
+            style={{
+              left: folderPopup.left,
+              bottom: folderPopup.bottom,
+              width: folderPopup.width,
+              maxHeight: Math.min(432, window.innerHeight - folderPopup.bottom - 8),
+            }}
             onPointerEnter={stopCollectionTimers}
             onPointerLeave={leaveCollection}
             onBlur={(event) => {
               if (
-                collectionMenu.pinned &&
+                collectionMenu?.pinned &&
                 event.relatedTarget instanceof Node &&
                 !event.currentTarget.contains(event.relatedTarget) &&
                 !collectionMenu.anchor.contains(event.relatedTarget)
@@ -439,54 +453,59 @@ export function DocumentTabs({
             }}
           >
             <header>
-              <strong>{collectionRows[0].collection?.title}</strong>
-              <span>{collectionRows.length} 张图</span>
+              <FolderOpen size={17} aria-hidden="true" />
+              <div>
+                <strong>{collectionRows[0].collection?.title}</strong>
+                <small>{collectionRows.length} 张图纸</small>
+              </div>
             </header>
             <ul>
               {collectionRows.map((entry) => (
                 <li key={entry.id}>
                   <button
                     type="button"
-                    aria-current={entry.id === activeId ? 'true' : undefined}
+                    aria-current={entry.id === folderPopup.tabId ? 'true' : undefined}
                     title={entry.title}
                     onClick={() => {
                       closeCollectionMenu()
                       if (entry.id === activeId)
-                        collectionMenu.anchor.querySelector<HTMLElement>('.tab-open')?.focus()
+                        focusTab(entry.id)
                       else select(entry.id, true)
                     }}
                   >
-                    <span>{entry.diagramType ? diagramDefinitions[entry.diagramType].name : '图纸'}</span>
-                    <b>{entry.title}</b>
-                    {entry.id === activeId && <Check size={14} aria-hidden="true" />}
+                    <span className="collection-drawing-label">{entry.title}</span>
+                    {entry.id === folderPopup.tabId && <Check className="collection-current" size={15} aria-hidden="true" />}
                   </button>
                 </li>
               ))}
             </ul>
-            <div role="separator" />
-            <button
-              type="button"
-              onClick={() => {
-                closeCollectionMenu()
-                run(() => workspace.closeCollection(collectionMenu.tabId))
-              }}
-            >
-              <X size={14} aria-hidden="true" />
-              关闭集合标签
-            </button>
+            <footer>
+              <button
+                type="button"
+                onClick={() => {
+                  closeCollectionMenu()
+                  run(() => workspace.closeCollection(folderPopup.tabId))
+                }}
+              >
+                <X size={14} aria-hidden="true" />
+                关闭文件夹标签
+              </button>
+            </footer>
           </div>,
           portalHost,
         )}
       {portalHost &&
-        menu &&
+        sheetPopup &&
         targeted &&
         createPortal(
           <div
             ref={menuRef}
             className="document-tab-menu"
+            data-menu-open={!!menu}
+            inert={!menu}
             role="menu"
             aria-label={`${titleOf(targeted)}的图纸操作`}
-            style={{ left: menu.left, bottom: menu.bottom }}
+            style={{ left: sheetPopup.left, bottom: sheetPopup.bottom }}
             onKeyDown={handleMenuKey}
           >
             <button
@@ -560,15 +579,18 @@ export function DocumentTabs({
               className="tab-delete"
               type="button"
               role="menuitem"
-              disabled={!writable}
+              disabled={!writable || targeted.startup.status === 'protected'}
               onClick={() => {
                 setMenu(undefined)
                 if (targeted.isDraft) close(targeted, true)
-                else run(() => workspace.trash(targeted.id))
+                else if (
+                  window.confirm(`确定永久删除图纸「${targeted.engine.getSnapshot().document.title}」？`)
+                )
+                  run(() => workspace.deleteDiagram(targeted.id))
               }}
             >
               <Trash2 size={15} aria-hidden="true" />
-              {targeted.isDraft ? '删除草稿' : '移入回收站'}
+              {targeted.isDraft ? '删除草稿' : '删除图纸'}
             </button>
           </div>,
           portalHost,
@@ -576,69 +598,94 @@ export function DocumentTabs({
       {portalHost &&
         rename &&
         createPortal(
-          <dialog
-            ref={renameRef}
-            className="document-rename-dialog"
-            aria-labelledby="document-rename-title"
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing && (event.key === 'Enter' || event.key === 'Escape'))
-                event.preventDefault()
+          <RenameDialog
+            initialName={rename.name}
+            save={(name) => workspace.renameTab(rename.id, name)}
+            onClose={() => {
+              setRename(undefined)
+              focusTab(rename.id)
             }}
-            onCancel={(event) => {
-              event.preventDefault()
-              if (!renaming) {
-                setRename(undefined)
-                focusTab(rename.id)
-              }
-            }}
-          >
-            <form
-              onSubmit={async (event) => {
-                event.preventDefault()
-                if (renaming || !rename.name.trim()) return
-                setRenaming(true)
-                try {
-                  await workspace.renameTab(rename.id, rename.name)
-                  setRename(undefined)
-                  focusTab(rename.id)
-                } catch (error) {
-                  setRename({ ...rename, error: error instanceof Error ? error.message : '无法重命名图纸' })
-                } finally {
-                  setRenaming(false)
-                }
-              }}
-            >
-              <h2 id="document-rename-title">重命名图纸</h2>
-              <label>
-                图纸名称
-                <input
-                  value={rename.name}
-                  maxLength={100}
-                  disabled={renaming}
-                  onChange={(event) => setRename({ ...rename, name: event.target.value, error: undefined })}
-                />
-              </label>
-              {rename.error && <p role="alert">{rename.error}</p>}
-              <div className="document-rename-actions">
-                <button
-                  type="button"
-                  className="button"
-                  disabled={renaming}
-                  onClick={() => {
-                    setRename(undefined)
-                    focusTab(rename.id)
-                  }}
-                >
-                  取消
-                </button>
-                <button type="submit" className="button primary" disabled={renaming || !rename.name.trim()}>
-                  确定
-                </button>
-              </div>
-            </form>
-          </dialog>,
+          />,
           portalHost,
         )}
     </div>
+  )
+}
+
+function RenameDialog({
+  initialName,
+  save,
+  onClose,
+}: {
+  initialName: string
+  save: (name: string) => Promise<void>
+  onClose: () => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const { closing, dismiss } = useDialogExit(dialog)
+  const [name, setName] = useState(initialName)
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  useLayoutEffect(() => {
+    const element = dialog.current!
+    element.showModal()
+    element.querySelector('input')?.select()
+    return () => element.close()
+  }, [])
+  return (
+    <dialog
+      ref={dialog}
+      className="document-rename-dialog"
+      data-dialog-phase={closing ? 'closing' : 'open'}
+      inert={closing}
+      aria-labelledby="document-rename-title"
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing && (event.key === 'Enter' || event.key === 'Escape'))
+          event.preventDefault()
+      }}
+      onCancel={(event) => {
+        event.preventDefault()
+        if (!saving) dismiss(onClose)
+      }}
+    >
+      <form
+        onSubmit={async (event) => {
+          event.preventDefault()
+          if (closing || saving || !name.trim()) return
+          setSaving(true)
+          try {
+            await save(name)
+            dismiss(onClose)
+          } catch (failure) {
+            setError(failure instanceof Error ? failure.message : '无法重命名图纸')
+          } finally {
+            setSaving(false)
+          }
+        }}
+      >
+        <h2 id="document-rename-title">重命名图纸</h2>
+        <label>
+          图纸名称
+          <input
+            value={name}
+            maxLength={100}
+            disabled={saving}
+            onChange={(event) => {
+              setName(event.target.value)
+              setError('')
+            }}
+          />
+        </label>
+        {error && <p role="alert">{error}</p>}
+        <div className="document-rename-actions">
+          <button type="button" className="button" disabled={saving} onClick={() => dismiss(onClose)}>
+            取消
+          </button>
+          <button type="submit" className="button primary" disabled={saving || !name.trim()}>
+            确定
+          </button>
+        </div>
+      </form>
+    </dialog>
   )
 }

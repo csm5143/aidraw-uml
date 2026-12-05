@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { z } from 'zod'
+import { modelBaseUrl } from '../src/persistence/model-address'
 
 export class ModelSettingsError extends Error {
   constructor(
@@ -34,37 +35,24 @@ const settingsRequest = z.discriminatedUnion('action', [
   z.object({ action: z.literal('reset') }).strict(),
   z.object({ action: z.literal('save'), ...fields }).strict(),
   z.object({ action: z.literal('test'), ...fields }).strict(),
+  z.object({ action: z.literal('testAndSave'), ...fields }).strict(),
 ])
 
 function canonicalBase(value: string) {
-  try {
-    const url = new URL(value.trim())
-    if (
-      (url.protocol !== 'https:' &&
-        !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) ||
-      url.search ||
-      url.hash ||
-      url.username ||
-      url.password
-    )
-      throw Error()
-    url.pathname = url.pathname.replace(/\/+$/, '').replace(/\/chat\/completions$/, '') || '/'
-    return url
-  } catch {
+  const baseUrl = modelBaseUrl(value)
+  if (!baseUrl)
     throw new ModelSettingsError(
       400,
       'API 地址须使用 HTTPS；本机模型可以使用 HTTP。地址不能带账号、参数或片段。',
     )
-  }
+  return baseUrl
 }
 
 export function modelEndpoint(config: AiConfig) {
   if (!config.baseUrl?.trim() || !config.model?.trim() || !config.apiKey?.trim())
     throw new ModelSettingsError(503, 'AI API 尚未配置，请在设置的「模型」中填写。')
   try {
-    const url = canonicalBase(config.baseUrl)
-    url.pathname = url.pathname.replace(/\/+$/, '') + '/chat/completions'
-    return url
+    return new URL(canonicalBase(config.baseUrl) + '/chat/completions')
   } catch {
     throw new ModelSettingsError(503, 'AI API 地址无效，请检查「模型」设置或 .env.local。')
   }
@@ -93,7 +81,7 @@ export function createModelSettings(file: string, env: AiConfig, probe: Probe) {
     let baseUrl = ''
     if (config.baseUrl) {
       try {
-        baseUrl = canonicalBase(config.baseUrl).href.replace(/\/$/, '')
+        baseUrl = canonicalBase(config.baseUrl)
       } catch {
         warning ??= '已有 API 地址格式不受支持，请重新填写。'
       }
@@ -125,21 +113,16 @@ export function createModelSettings(file: string, env: AiConfig, probe: Probe) {
         await rm(file, { force: true })
         return describe(await load())
       }
-      const baseUrl = canonicalBase(request.baseUrl).href.replace(/\/$/, '')
+      const baseUrl = canonicalBase(request.baseUrl)
       let apiKey = request.apiKey
-      if (!apiKey && status.config.apiKey && status.config.baseUrl) {
-        try {
-          if (canonicalBase(status.config.baseUrl).href === canonicalBase(baseUrl).href)
-            apiKey = status.config.apiKey.trim()
-        } catch {
-          /* An invalid previous address cannot reuse a key. */
-        }
-      }
+      if (!apiKey && status.config.apiKey && modelBaseUrl(status.config.baseUrl ?? '') === baseUrl)
+        apiKey = status.config.apiKey.trim()
       if (!apiKey) throw new ModelSettingsError(400, '请填写这个 API 地址对应的密钥。')
       const config = { baseUrl, model: request.model, apiKey }
-      if (request.action === 'test') {
+      if (request.action === 'test' || request.action === 'testAndSave') {
         await probe(config, signal)
-        return { connected: true }
+        if (request.action === 'test') return { connected: true }
+        signal.throwIfAborted()
       }
       const temporary = file + '.' + randomUUID() + '.local'
       try {

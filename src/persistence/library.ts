@@ -102,6 +102,20 @@ function indexOf(records: Records): LibraryIndex {
   if (new Set(ids).size !== ids.length) throw Error('图纸库索引重复，已保留原记录')
   return index
 }
+function withoutDiagrams(index: LibraryIndex, removed: ReadonlySet<string>): LibraryIndex {
+  return {
+    ...index,
+    order: index.order.filter((id) => !removed.has(id)),
+    ...(index.openTabs && { openTabs: index.openTabs.filter((id) => !removed.has(id)) }),
+    ...(index.collections && {
+      collections: index.collections.flatMap((group) => {
+        const diagramIds = group.diagramIds.filter((id) => !removed.has(id))
+        return diagramIds.length ? [{ ...group, diagramIds }] : []
+      }),
+    }),
+    activeId: index.activeId && removed.has(index.activeId) ? undefined : index.activeId,
+  }
+}
 function entryOf(records: Records, id: string): LibraryEntry {
   const e = records[key(id)] as LibraryEntry | undefined
   if (
@@ -173,7 +187,15 @@ export class LibraryRepository {
     return this.edit((r) => {
       if (r[INDEX] !== undefined) {
         const i = indexOf(r)
-        return { changes: {}, result: i }
+        const removed = new Set(
+          i.order.filter(
+            (id) => !!(r[key(id)] as LibraryEntry | undefined)?.trashedAt && !!summaryOf(r, id).trashedAt,
+          ),
+        )
+        if (!removed.size) return { changes: {}, result: i }
+        // Keep legacy deleted records available in the raw backup without counting them as live diagrams.
+        const index = withoutDiagrams(i, removed)
+        return { changes: { [INDEX]: index }, result: index }
       }
       const legacy = Object.fromEntries(
         ['current', 'recovery', 'beforeRestore', 'quarantine'].map((k) => [k, r[k]]),
@@ -220,6 +242,7 @@ export class LibraryRepository {
     const records = await this.read([key(id)]),
       item = summaryOf(records, id)
     if (item.unavailable) throw Error(item.unavailable)
+    if (item.trashedAt) throw Error('图纸已删除')
     return clone(entryOf(records, id).records)
   }
   scope(id: string) {
@@ -229,14 +252,14 @@ export class LibraryRepository {
         const item = summaryOf(raw, id)
         if (item.unavailable) throw Error(item.unavailable)
         const entry = entryOf(raw, id)
-        if (entry.trashedAt) throw Error('图纸已移入回收站，不能继续保存')
+        if (entry.trashedAt) throw Error('图纸已删除，不能继续保存')
         return clone(entry.records)
       },
       write: (changes) =>
         this.edit(
           (r) => {
             const e = entryOf(r, id)
-            if (e.trashedAt) throw Error('图纸已移入回收站，不能继续保存')
+            if (e.trashedAt) throw Error('图纸已删除，不能继续保存')
             const current = changes.current
             if (current !== undefined) {
               const state = inspectRecords({ current })
@@ -264,7 +287,7 @@ export class LibraryRepository {
       const entries = asDraft ? (index.drafts ?? []) : index.order
       if (asDraft && entries.length >= WORKSPACE_TAB_LIMIT) throw Error('请先保存或关闭一张草稿')
       if (!asDraft && entries.length >= LIBRARY_DIAGRAM_LIMIT)
-        throw Error(`本机图纸库最多保留 ${LIBRARY_DIAGRAM_LIMIT} 张图（含回收站），请先备份`)
+        throw Error(`本机图纸库最多保留 ${LIBRARY_DIAGRAM_LIMIT} 张图，请先备份`)
       return {
         changes: {
           [INDEX]: {
@@ -300,7 +323,7 @@ export class LibraryRepository {
       )
         throw Error('整套图纸的编号与已有图纸冲突')
       if (index.order.length + added.length > LIBRARY_DIAGRAM_LIMIT)
-        throw Error(`本机图纸库最多保留 ${LIBRARY_DIAGRAM_LIMIT} 张图（含回收站）`)
+        throw Error(`本机图纸库最多保留 ${LIBRARY_DIAGRAM_LIMIT} 张图`)
       const group = collectionSchema.parse({
         ...incoming,
         diagramIds: [...existingIds, ...added.map((doc) => doc.id)],
@@ -361,7 +384,7 @@ export class LibraryRepository {
       const index = indexOf(records)
       if (!index.drafts?.includes(id) || summaryOf(records, id).protected) throw Error('草稿暂时无法保存')
       if (index.order.length >= LIBRARY_DIAGRAM_LIMIT)
-        throw Error(`本机图纸库最多保留 ${LIBRARY_DIAGRAM_LIMIT} 张图（含回收站）`)
+        throw Error(`本机图纸库最多保留 ${LIBRARY_DIAGRAM_LIMIT} 张图`)
       return {
         changes: {
           [INDEX]: {
@@ -406,28 +429,21 @@ export class LibraryRepository {
       }
     })
   }
-  async trash(id: string, restore = false) {
+  async deleteDiagram(id: string) {
     return this.edit((r) => {
-      const i = indexOf(r),
-        e = entryOf(r, id),
-        next = { ...e, ...(restore ? { trashedAt: undefined } : { trashedAt: new Date().toISOString() }) }
-      if (!i.order.includes(id)) throw Error('只有已保存的图纸可以进入回收站')
-      const activeId =
-        !restore && i.activeId === id
-          ? i.order.find(
-              (other) => other !== id && !summaryOf(r, other).trashedAt && !summaryOf(r, other).protected,
-            )
-          : i.activeId
+      const previous = indexOf(r)
+      if (!previous.order.includes(id)) throw Error('找不到要删除的图纸')
+      if (summaryOf(r, id).protected) throw Error('图纸记录受保护，请先备份本机原始记录')
+      const index = withoutDiagrams(previous, new Set([id]))
+      if (previous.activeId === id) {
+        index.activeId = index.order.find((other) => {
+          const item = summaryOf(r, other)
+          return !item.trashedAt && !item.protected
+        })
+      }
       return {
-        changes: {
-          [key(id)]: next,
-          [INDEX]: {
-            ...i,
-            activeId,
-            ...(!restore && i.openTabs && { openTabs: i.openTabs.filter((tab) => tab !== id) }),
-          },
-        },
-        result: activeId,
+        changes: { [key(id)]: undefined, [INDEX]: index },
+        result: index.activeId,
       }
     })
   }
@@ -435,40 +451,47 @@ export class LibraryRepository {
     const r = await this.store.read(),
       raw = r[TEMPLATES] ?? []
     if (!Array.isArray(raw)) throw Error('本机模板格式不兼容')
-    return raw.map((t) => {
-      if (typeof t.id !== 'string' || typeof t.title !== 'string') throw Error('模板记录无效')
-      return { ...t, document: validateDiagram(t.document) }
-    })
+    return raw
+      .filter((t) => !t.trashedAt)
+      .map((t) => {
+        if (typeof t.id !== 'string' || typeof t.title !== 'string') throw Error('模板记录无效')
+        return { ...t, document: validateDiagram(t.document) }
+      })
   }
   async saveTemplate(document: Diagram) {
     const doc = validateDiagram(clone(document))
     await this.edit((r) => {
       const list = (r[TEMPLATES] ?? []) as LocalTemplate[]
-      if (!Array.isArray(list) || list.length >= 50) throw Error('本机模板最多 50 份（含已删除模板）')
+      if (!Array.isArray(list) || list.filter((template) => !template.trashedAt).length >= 50)
+        throw Error('本机模板最多保留 50 份')
       return {
         changes: { [TEMPLATES]: [{ id: newId(), title: doc.title, document: doc }, ...list] },
         result: undefined,
       }
     })
   }
-  async updateTemplate(id: string, patch: { title?: string; trashedAt?: string }) {
-    if (patch.title !== undefined)
-      patch = { ...patch, title: z.string().trim().min(1).max(100).parse(patch.title) }
+  async renameTemplate(id: string, name: string) {
+    const title = z.string().trim().min(1).max(100).parse(name)
     await this.edit((r) => {
       const list = (r[TEMPLATES] ?? []) as LocalTemplate[]
       if (!Array.isArray(list)) throw Error('模板记录无效')
       return {
         changes: {
           [TEMPLATES]: list.map((t) =>
-            t.id === id
-              ? {
-                  ...t,
-                  ...patch,
-                  document: { ...t.document, ...(patch.title !== undefined ? { title: patch.title } : {}) },
-                }
-              : t,
+            t.id === id && !t.trashedAt ? { ...t, title, document: { ...t.document, title } } : t,
           ),
         },
+        result: undefined,
+      }
+    })
+  }
+  async deleteTemplate(id: string) {
+    await this.edit((r) => {
+      const list = (r[TEMPLATES] ?? []) as LocalTemplate[]
+      if (!Array.isArray(list)) throw Error('模板记录无效')
+      if (!list.some((t) => t.id === id && !t.trashedAt)) throw Error('找不到要删除的模板')
+      return {
+        changes: { [TEMPLATES]: list.filter((t) => t.id !== id || t.trashedAt) },
         result: undefined,
       }
     })

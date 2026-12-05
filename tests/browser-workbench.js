@@ -77,8 +77,14 @@ export async function runWorkbenchSmoke() {
     flushSync(() => b.click())
     return b
   }
+  const dismissDialog = async (button) => {
+    const panel = click(button).closest('[data-dialog-phase]')
+    if (panel?.isConnected) await Promise.allSettled(panel.getAnimations().map((a) => a.finished))
+    await tick()
+    assert(!panel?.isConnected, button + ' dismisses the panel after its exit transition')
+  }
   const value = (label, text) => {
-    const el = host.querySelector(`[aria-label="${label}"]`)
+    const el = host.querySelector(`:is(input, textarea)[aria-label="${label}"]`)
     const proto =
       el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
     Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, text)
@@ -87,8 +93,53 @@ export async function runWorkbenchSmoke() {
   try {
     mount()
     await tick()
+    if (new URLSearchParams(location.search).get('case') === 'chat-reading') {
+      await checkChatReadingPosition()
+      return { passed }
+    }
+    if (new URLSearchParams(location.search).get('case') === 'canvas-controls') {
+      await checkCanvasControls()
+      return { passed }
+    }
+    if (new URLSearchParams(location.search).get('case') === 'reference-feedback') {
+      await checkReferenceFeedback()
+      return { passed }
+    }
+    if (new URLSearchParams(location.search).get('case') === 'route-compare') {
+      await checkRouteComparison()
+      return { passed }
+    }
+    if (new URLSearchParams(location.search).get('case') === 'color-exit') {
+      await checkColorExit()
+      await checkContextReopen()
+      return { passed }
+    }
+    if (new URLSearchParams(location.search).get('case') === 'document-tabs') {
+      await checkDocumentTabs()
+      return { passed }
+    }
+    if (new URLSearchParams(location.search).get('case') === 'library-motion') {
+      await checkPalettePreviews()
+      click('图纸库')
+      click('模板')
+      await tick()
+      await checkTemplateReturn()
+      return { passed }
+    }
+    checkCustomZoom()
+    if (new URLSearchParams(location.search).get('case') === 'zoom') return { passed }
+    if (new URLSearchParams(location.search).get('case') === 'canvas-label') {
+      await checkCanvasLabels()
+      return { passed }
+    }
+    await checkErConnector()
+    if (new URLSearchParams(location.search).get('case') === 'er-connector') return { passed }
     if (window.matchMedia('(min-width: 1101px)').matches) await checkSidebarResize()
+    await checkDiagramTypePicker()
     await checkPalettePreviews()
+    await checkCanvasLabels()
+    await checkSpecializedPalette()
+    await checkDocumentTabs()
     const shell = host.querySelector('.workspace-root')
     const canvas = host.querySelector('.canvas-host')
     const sourceBefore = first.engine.getSnapshot()
@@ -178,27 +229,7 @@ export async function runWorkbenchSmoke() {
       )
     }
     flushSync(() => first.engine.setSelection([]))
-    const grid = host.querySelector('.statusbar button[aria-pressed]')
-    const gridUnit = parseFloat(canvas.style.getPropertyValue('--wb-grid-unit'))
-    const majorUnit = parseFloat(canvas.style.getPropertyValue('--wb-grid-major-unit'))
-    const zoomPercent = parseFloat(host.querySelector('.zoom-control span').textContent)
-    assert(
-      Math.abs(gridUnit - zoomPercent / 10) <= 0.051 && Math.abs(majorUnit / gridUnit - 5) < 0.001,
-      'the workspace displays a 10-unit grid with a major line every five steps at the current zoom',
-    )
-    click('吸附')
-    assert(
-      !canvas.classList.contains('studio-grid-hidden') &&
-        parseFloat(canvas.style.getPropertyValue('--wb-grid-unit')) === gridUnit,
-      'disabling snap keeps the same visible grid spacing',
-    )
-    click('网格')
-    assert(
-      grid.getAttribute('aria-pressed') === 'false' && canvas.classList.contains('studio-grid-hidden'),
-      'grid visibility is independent',
-    )
-    click('网格')
-    click('吸附')
+    await checkCanvasControls()
     if (host.querySelector('[data-sidebar-reopen]')) click('打开侧栏')
     click('AI 画图')
     await tick()
@@ -372,6 +403,7 @@ export async function runWorkbenchSmoke() {
       )
       click('查看预览')
       await tick()
+      checkPreviewMenu()
       assert(
         ai.querySelector('.generation-preview') &&
           ai.querySelector('.ai-preview-toggle').getAttribute('aria-expanded') === 'true' &&
@@ -495,8 +527,7 @@ export async function runWorkbenchSmoke() {
         ws.getSnapshot().active === first,
       'library opens without changing the current document',
     )
-    click('关闭图纸库')
-    await tick()
+    await dismissDialog('关闭图纸库')
     click('更多操作')
     click('结构排版')
     click('从当前图读取结构')
@@ -538,9 +569,9 @@ export async function runWorkbenchSmoke() {
     assert(
       host.querySelector('#studio-library')?.getAttribute('aria-label') === '图形库' &&
         !!host.querySelector(
-          '#studio-library > .library-content > .shape-library > :first-child input[aria-label="搜索图形和连线"]',
+          '#studio-library > .library-content > .shape-library > :first-child input[type="search"]',
         ),
-      'the labeled shape sidebar starts with search',
+      'the labeled shape sidebar starts with the unified search field',
     )
     flushSync(() => {
       const usecase = second.engine.getSnapshot().document.nodes.find((node) => node.kind === 'usecase')
@@ -654,7 +685,7 @@ export async function runWorkbenchSmoke() {
         .dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })),
     )
     assert(
-      !host.querySelector('.color-popover') &&
+      !host.querySelector('.color-popover:not([inert])') &&
         colorTrigger.getAttribute('aria-expanded') === 'false' &&
         second.engine.getSnapshot().document.revision === colorRevision,
       'an outside click dismisses the picker without applying its pending color',
@@ -665,7 +696,7 @@ export async function runWorkbenchSmoke() {
       hex().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })),
     )
     assert(
-      !host.querySelector('.color-popover') && document.activeElement === colorTrigger,
+      !host.querySelector('.color-popover:not([inert])') && document.activeElement === colorTrigger,
       'Escape dismisses the picker and returns focus to the swatch',
     )
     pickColor()
@@ -678,7 +709,7 @@ export async function runWorkbenchSmoke() {
     value('十六进制颜色', '#a0b')
     click('应用')
     assert(
-      !host.querySelector('.color-popover') &&
+      !host.querySelector('.color-popover:not([inert])') &&
         getFreeLine().appearance.stroke === '#aa00bb' &&
         second.engine.getSnapshot().document.revision === colorRevision + 1,
       'applying HEX updates the free line in one undoable operation',
@@ -690,14 +721,7 @@ export async function runWorkbenchSmoke() {
     click('导出设置与预览')
     await tick()
     assert(!!host.querySelector('.export-image-preview img'), 'export settings render a snapshot preview')
-    click('关闭导出设置')
-    await Promise.allSettled(
-      host
-        .querySelector('.export-dialog')
-        .getAnimations()
-        .map((animation) => animation.finished),
-    )
-    await tick()
+    await dismissDialog('关闭导出设置')
     click('更多操作')
     click('保存为模板')
     await tick()
@@ -723,20 +747,30 @@ export async function runWorkbenchSmoke() {
     click('返回模板库')
     await tick()
     assert(document.activeElement?.hasAttribute('data-template'), 'returning from preview refocuses its card')
-    const removeTemplate = host.querySelector('[aria-label="我的模板"] article button:last-child')
-    flushSync(() => removeTemplate.click())
-    await tick()
-    click('回收站')
+    await checkTemplateReturn()
+    assert(
+      ![...host.querySelectorAll('.library-dialog button')].some(
+        (button) => button.textContent.trim() === '回收站',
+      ),
+      'the library has no recycle bin tab',
+    )
+    const confirmDelete = window.confirm
+    try {
+      window.confirm = () => false
+      click('删除模板')
+      assert((await ws.repository.templates()).length === 1, 'cancelling deletion keeps the local template')
+      window.confirm = (message) => message.includes('永久删除模板')
+      click('删除模板')
+    } finally {
+      window.confirm = confirmDelete
+    }
     await tick()
     assert(
-      !!host.querySelector('.library-cards article'),
-      'trashed templates use the shared library card layout',
+      (await ws.repository.templates()).length === 0 &&
+        !!host.querySelector('[aria-label="内置模板"] article'),
+      'confirming deletion removes only the local template',
     )
-    click('恢复模板')
-    await tick()
-    assert(!!host.querySelector('.library-empty'), 'restoring the only item empties the recycle bin')
-    click('关闭图纸库')
-    await tick()
+    await dismissDialog('关闭图纸库')
     await ws.open(firstId)
     await tick()
     assert(ws.getSnapshot().active === first, 'tab switching reuses the original editor session')
@@ -748,8 +782,7 @@ export async function runWorkbenchSmoke() {
     await tick()
     const cards = [...host.querySelectorAll('.library-cards article')]
     assert(cards.length === 2, 'library lists both diagrams after save and switching')
-    click('关闭图纸库')
-    await tick()
+    await dismissDialog('关闭图纸库')
     const source = compileSpec(librarySpec()).document,
       svg = renderSvg(source, {}, { transparent: true }).svg
     const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
@@ -863,7 +896,6 @@ export async function runWorkbenchSmoke() {
       )
       await checkCourseworkChat()
       checkFreeLineDrop()
-      await checkDocumentTabs()
       return { passed, files: metrics }
     } finally {
       HTMLAnchorElement.prototype.click = priorClick
@@ -878,6 +910,304 @@ export async function runWorkbenchSmoke() {
     else localStorage.setItem(themeKey, priorTheme)
     if (priorWidths === null) localStorage.removeItem(sidebarKey)
     else localStorage.setItem(sidebarKey, priorWidths)
+  }
+
+  async function checkCanvasControls() {
+    const canvas = host.querySelector('.canvas-host')
+    const controls = host.querySelector('.canvas-status-tools')
+    const grid = controls.querySelector('button[title="网格"]')
+    assert(grid && controls.querySelectorAll('button').length === 1, 'only the grid toggle remains beside the document tabs')
+    const gridUnit = parseFloat(canvas.style.getPropertyValue('--wb-grid-unit'))
+    const majorUnit = parseFloat(canvas.style.getPropertyValue('--wb-grid-major-unit'))
+    const zoomPercent = parseFloat(host.querySelector('.zoom-percentage').value)
+    assert(
+      Math.abs(gridUnit - zoomPercent / 10) <= 0.051 && Math.abs(majorUnit / gridUnit - 5) < 0.001,
+      'the workspace displays a 10-unit grid with a major line every five steps at the current zoom',
+    )
+    const openSnapSetting = () => {
+      click('设置')
+      click('绘图')
+      return [...host.querySelectorAll('.settings-row')].find((row) => row.textContent === '吸附到网格')
+        .querySelector('input')
+    }
+    const snap = openSnapSetting()
+    const initialSnap = snap.checked
+    flushSync(() => snap.click())
+    await dismissDialog('关闭设置')
+    assert(document.activeElement?.hasAttribute('data-open-settings'), 'closing settings restores its toolbar trigger')
+    assert(parseFloat(canvas.style.getPropertyValue('--wb-grid-unit')) === gridUnit, 'the snap preference preserves grid spacing')
+    const originalGrid = grid.getAttribute('aria-pressed')
+    click('网格')
+    assert(grid.getAttribute('aria-pressed') !== originalGrid && canvas.classList.contains('studio-grid-hidden') === (originalGrid === 'true'), 'the footer grid toggle updates the canvas independently')
+    click('网格')
+    const saved = openSnapSetting()
+    assert(saved.checked !== initialSnap, 'the snap preference is retained when drawing settings are reopened')
+    flushSync(() => saved.click())
+    await dismissDialog('关闭设置')
+    click('更多操作')
+    click('整图走线优化')
+    await tick()
+    const dialog = host.querySelector('.route-optimization-dialog')
+    assert(dialog && !controls.querySelector('[title="检查"]'), 'route optimization opens directly from the toolbar menu')
+    flushSync(() => dialog.querySelector('footer button').click())
+    await Promise.allSettled(dialog.getAnimations().map((animation) => animation.finished))
+    await tick()
+    assert(document.activeElement.title === '更多操作', 'closing route optimization returns focus to the toolbar')
+  }
+
+  async function checkReferenceFeedback() {
+    const original = first.engine.getSnapshot().document
+    const open = (label) => {
+      click('更多操作')
+      click(label)
+      return host.querySelector('[data-close-reference]').closest('[role="dialog"]')
+    }
+    const waitForExit = async (panel) => {
+      await Promise.allSettled(panel.getAnimations().map((animation) => animation.finished))
+      await tick()
+      assert(
+        !panel.isConnected && document.activeElement.title === '更多操作',
+        'the reference dialog closes and returns focus to More',
+      )
+    }
+    const help = open('操作指南')
+    assert(help.contains(document.activeElement), 'keyboard focus enters the guide')
+    flushSync(() =>
+      document.activeElement.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      ),
+    )
+    await waitForExit(help)
+    const guide = open('操作指南')
+    const backdrop = guide.closest('.modal-backdrop')
+    flushSync(() => {
+      guide.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+      backdrop.click()
+    })
+    assert(guide.dataset.dialogPhase === 'open', 'releasing on the backdrop after pressing inside keeps the guide open')
+    flushSync(() => {
+      backdrop.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }))
+      backdrop.click()
+    })
+    await waitForExit(guide)
+    const list = open('从模板开始')
+    flushSync(() => list.querySelectorAll('.sample-options button')[1].click())
+    await waitForExit(list)
+    const loaded = first.engine.getSnapshot().document
+    assert(
+      loaded.id === original.id && loaded.title !== original.title,
+      'loading a sample keeps the drawing identity and applies the chosen content',
+    )
+    flushSync(() => first.engine.undo())
+    assert(
+      first.engine.getSnapshot().document.title === original.title,
+      'one undo restores the previous drawing',
+    )
+    click('导出')
+    click('导出设置与预览')
+    const preview = host.querySelector('.export-dialog')
+    document.activeElement.blur()
+    flushSync(() => document.body.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Escape', bubbles: true, cancelable: true,
+    })))
+    await Promise.allSettled(preview.getAnimations().map((animation) => animation.finished))
+    await tick()
+    assert(
+      !preview.isConnected && document.activeElement.getAttribute('aria-label') === '导出',
+      'Escape closes export preview after focus falls back to the page and restores its trigger',
+    )
+
+    const anchorClick = HTMLAnchorElement.prototype.click
+    HTMLAnchorElement.prototype.click = () => {}
+    try {
+      const download = () => {
+        click('导出')
+        flushSync(() =>
+          [...host.querySelectorAll('.export-dropdown button')]
+            .find((button) => button.textContent.includes('可编辑源文件'))
+            .click(),
+        )
+      }
+      const animation = (element) => element.getAnimations().find((a) => a.id === 'workspace-change')
+      download()
+      const toast = host.querySelector('.toast')
+      const firstFade = animation(toast)
+      const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+      assert(
+        toast.textContent.includes('文件已生成') && !!firstFade === !reduced,
+        'successful exports respect the motion preference',
+      )
+      download()
+      assert(
+        host.querySelector('.toast') === toast && (reduced || animation(toast) !== firstFade),
+        'a repeated success renews the feedback in the same status region',
+      )
+      const input = host.querySelector('.app-shell input[accept=".json,.aidraw.json"]')
+      const files = new DataTransfer()
+      files.items.add(new File(['invalid json'], 'invalid.json'))
+      input.files = files.files
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await tick()
+      assert(
+        toast.textContent.includes('JSON') && !animation(toast),
+        'an error replaces the success immediately at full opacity',
+      )
+    } finally {
+      HTMLAnchorElement.prototype.click = anchorClick
+    }
+  }
+
+  async function checkColorExit() {
+    flushSync(() => first.engine.setSelection([first.engine.getSnapshot().document.edges[0].id]))
+    click('样式')
+    const trigger = click('线条颜色')
+    const picker = host.querySelector('.color-popover')
+    await Promise.allSettled(picker.getAnimations().map((animation) => animation.finished))
+    const original = first.engine.getSnapshot().document
+    value('十六进制颜色', '#fb0')
+    flushSync(() => first.engine.setSelection([]))
+    assert(
+      !trigger.isConnected && (picker.inert || !picker.isConnected),
+      'replacing the inspector immediately releases the color picker',
+    )
+    await Promise.allSettled(picker.getAnimations().map((animation) => animation.finished))
+    await tick()
+    assert(
+      !picker.isConnected && first.engine.getSnapshot().document === original,
+      'dismissal discards the pending color and removes its overlay',
+    )
+    flushSync(() => first.engine.setSelection([original.edges[0].id]))
+    const reopened = click('线条颜色')
+    value('十六进制颜色', '#fb0')
+    click('应用')
+    assert(
+      first.engine.getSnapshot().document.edges[0].appearance.stroke === '#ffbb00' &&
+        document.activeElement === reopened,
+      'the reopened picker commits to the selected edge and returns keyboard focus',
+    )
+  }
+
+  async function checkContextReopen() {
+    const canvas = host.querySelector('.canvas-host')
+    const pointer = (type, button, bubbles = true) => canvas.dispatchEvent(
+      new PointerEvent(type, { button, bubbles, cancelable: true, pointerId: 1, clientX: 128, clientY: 180 }),
+    )
+    const open = (x) => canvas.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: x, clientY: 180 }),
+    )
+    flushSync(() => open(64))
+    const menu = host.querySelector('.canvas-context-menu')
+    await Promise.allSettled(menu.getAnimations().map((animation) => animation.finished))
+    flushSync(() => pointer('pointerdown', 0))
+    assert(menu.inert || !menu.isConnected, 'an outside canvas press immediately releases the menu')
+    // A canvas tool may consume pointerup. Right-click again before the fallback timer runs.
+    flushSync(() => {
+      pointer('pointerup', 0, false)
+      pointer('pointerdown', 2)
+      open(128)
+    })
+    const reopened = host.querySelector('.canvas-context-menu:not([inert])')
+    assert(reopened?.style.left === '128px', 'a second right-click immediately opens at the new canvas position')
+    flushSync(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  }
+
+  async function checkRouteComparison() {
+    const { emptyDiagram, makeNode, makeEdge } = await import('/src/core/model.ts')
+    const doc = emptyDiagram('class')
+    doc.nodes = [80, 570].map((x, i) => ({ ...makeNode('class', { x, y: 150 }), id: 'node-' + i }))
+    doc.edges = [0.5, 0.55].map((y, i) => ({
+      ...makeEdge('node-0', 'node-1'),
+      id: 'edge-' + i,
+      label: i ? '退款记录' : '支付记录',
+      sourceAnchor: { mode: 'fixed', x: 1, y },
+      targetAnchor: { mode: 'fixed', x: 0, y },
+    }))
+    const tab = await ws.create(doc)
+    await tick()
+    const original = tab.engine.getSnapshot().document
+    click('更多操作')
+    click('整图走线优化')
+    await tick()
+    const panel = host.querySelector('.route-optimization-dialog')
+    await Promise.allSettled(panel.getAnimations().map((a) => a.finished))
+    const viewport = () => panel.querySelector('.x6-graph-svg-viewport')
+    const graph = viewport()
+    const paths = () =>
+      Array.from(panel.querySelectorAll('.x6-edge .aidraw-edge-ink'), (el) => el.getAttribute('d')).join('|')
+    const matrix = () => {
+      const { a, b, c, d, e, f } = viewport().getScreenCTM()
+      return [a, b, c, d, e, f].join(',')
+    }
+    const fitted = matrix()
+    click('放大候选图')
+    const zoomed = matrix()
+    assert(zoomed !== fitted, 'the comparison can zoom away from its initial fit')
+    const pan = (target, type, x, y, buttons) =>
+      target.dispatchEvent(
+        new MouseEvent(type, { bubbles: true, cancelable: true, button: 1, buttons, clientX: x, clientY: y }),
+      )
+    pan(panel.querySelector('.generation-canvas'), 'mousedown', 400, 300, 4)
+    pan(window, 'mousemove', 450, 332, 4)
+    pan(window, 'mouseup', 450, 332, 0)
+    const positioned = matrix()
+    assert(positioned !== zoomed, 'the comparison can pan away from the zoomed position')
+    const optimized = paths()
+    click('原图')
+    await tick()
+    assert(
+      paths() !== optimized && graph === viewport() && matrix() === positioned,
+      'the original routes replace the optimized paths at the same screen coordinates',
+    )
+    click('优化结果')
+    await tick()
+    assert(
+      paths() === optimized && graph === viewport() && matrix() === positioned,
+      'returning to the result preserves the exact comparison viewport',
+    )
+    assert(
+      tab.engine.getSnapshot().document === original,
+      'switching the comparison leaves the source untouched',
+    )
+    await dismissDialog('应用走线')
+    assert(tab.engine.getSnapshot().document !== original, 'applying the preview commits the routes')
+    tab.engine.undo()
+    assert(
+      JSON.stringify(tab.engine.getSnapshot().document.edges) === JSON.stringify(original.edges),
+      'one undo restores the original paths',
+    )
+  }
+
+  function checkCustomZoom() {
+    const field = host.querySelector('.zoom-percentage')
+    const start = () => {
+      field.focus()
+      flushSync(() => field.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+    }
+    const key = (key) => flushSync(() => field.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })))
+    const type = (text) => value('画布缩放百分比', text)
+    start()
+    assert(!field.readOnly && field.selectionEnd - field.selectionStart === field.value.length, 'double-click selects the entire zoom percentage for replacement')
+    type('87.5%')
+    key('Enter')
+    const grid = host.querySelector('.canvas-host').style.getPropertyValue('--wb-grid-unit')
+    assert(field.readOnly && field.value === '87.5%' && parseFloat(grid) === 8.75, 'a decimal percentage updates both the toolbar and canvas scale')
+    key('Enter')
+    type('180')
+    key('Escape')
+    assert(field.readOnly && field.value === '87.5%', 'Escape discards a keyboard zoom edit')
+    start()
+    type('１２５％')
+    flushSync(() => field.blur())
+    assert(field.value === '125%', 'clicking away commits a full-width percentage')
+    for (const [input, expected] of [['abc', '125%'], ['', '125%'], ['500', '250%'], ['1', '20%']]) {
+      start()
+      type(input)
+      key('Enter')
+      assert(field.value === expected, 'zoom input ' + JSON.stringify(input) + ' resolves to ' + expected)
+    }
+    click('放大')
+    assert(field.value === '30%', 'the zoom buttons continue from the custom scale')
+    click('适应画布')
   }
 
   async function checkDocumentTabs() {
@@ -904,7 +1234,12 @@ export async function runWorkbenchSmoke() {
     const visibleOrder = () =>
       [...tabHost.querySelectorAll('.studio-statusbar [role="tab"]')].map((button) => button.dataset.tabId)
     const act = (button) => flushSync(() => button.click())
-    const openMenu = () => act(tabHost.querySelector('.tab-menu-trigger'))
+    const openMenu = () => act(tabHost.querySelector('.document-tab.selected .tab-menu-trigger'))
+    const tabPositions = () =>
+      [...tabHost.querySelectorAll('.document-tab, .tab-menu-trigger, .studio-new')].map((element) => {
+        const rect = element.getBoundingClientRect()
+        return [rect.left, rect.width]
+      })
     const item = (label) =>
       [...tabHost.querySelectorAll('.document-tab-menu button')].find(
         (button) => button.textContent === label,
@@ -954,6 +1289,8 @@ export async function runWorkbenchSmoke() {
       })
       flushSync(() => name.form.requestSubmit())
       await tick()
+      await Promise.allSettled(name.closest('dialog').getAnimations().map((a) => a.finished))
+      await tick()
       assert(
         tabHost.querySelector('[role="tab"][aria-selected="true"]').textContent === '设备归还流程' &&
           !tabHost.querySelector('dialog[open]'),
@@ -968,13 +1305,61 @@ export async function runWorkbenchSmoke() {
         'the tab menu opens a separate drawing copy',
       )
       openMenu()
-      act(item('移入回收站'))
+      const confirmDelete = window.confirm
+      try {
+        window.confirm = (message) => message.includes('永久删除图纸')
+        act(item('删除图纸'))
+      } finally {
+        window.confirm = confirmDelete
+      }
       await tick()
+      const remaining = await local.repository.list()
       assert(
         !visibleOrder().includes(copy.id) &&
-          (await local.repository.list()).find(({ id }) => id === copy.id).trashedAt &&
-          !(await local.repository.list()).find(({ id }) => id === b.id).trashedAt,
-        'deleting a saved tab sends only that drawing to the recycle bin',
+          !remaining.some(({ id }) => id === copy.id) &&
+          remaining.some(({ id }) => id === b.id),
+        'deleting a saved tab removes only that drawing',
+      )
+      const title = '图2.2 家庭菜单成员用例图'
+      const group = '基于微信小程序的菜单规划与饮食记录系统'
+      const longTitle = '图3.5 菜单规划、备菜进度与家庭成员协作模块功能结构图'
+      const [member, list] = await local.saveCollection('coursework-tabs', group, [
+        { ...campusSample(), id: 'coursework-member', title },
+        { ...campusSample(), id: 'coursework-module', title: longTitle },
+      ])
+      await local.open(member)
+      await tick()
+      const collectionTab = tabHost.querySelector('.collection-tab.selected')
+      const folderButton = collectionTab.querySelector('.tab-collection-trigger')
+      assert(
+        folderButton.title === group && folderButton.textContent === '' &&
+          folderButton.getBoundingClientRect().width === 30 &&
+          collectionTab.querySelector('.tab-sheet-name').textContent === title &&
+          [...tabHost.querySelectorAll('.document-tab')].every((tab) => tab.querySelector('.tab-menu-trigger')) &&
+          tabHost.querySelector('.document-tab-list').nextElementSibling.classList.contains('studio-new'),
+        'the folder uses an icon-only 30px button and every drawing has its own action arrow',
+      )
+      const positions = JSON.stringify(tabPositions())
+      act(folderButton)
+      await tick()
+      const popover = tabHost.querySelector('.document-collection-popover')
+      assert(popover.querySelector('header strong').textContent === group, 'the folder menu shows the full project name')
+      act([...popover.querySelectorAll('li button')].find((button) => button.title === longTitle))
+      await tick()
+      assert(
+        local.getSnapshot().active.id === list && !tabHost.querySelector('.document-collection-popover'),
+        'the folder icon switches drawings within the folder',
+      )
+      assert(JSON.stringify(tabPositions()) === positions, 'switching to a longer sheet name preserves tab, arrow and add button positions')
+      act(tabHost.querySelector(`[data-tab-id="${a.id}"]`))
+      await tick()
+      assert(JSON.stringify(tabPositions()) === positions, 'activating an independent tab preserves the entire strip geometry')
+      act(tabHost.querySelector('.collection-tab .tab-menu-trigger'))
+      await tick()
+      assert(
+        tabHost.querySelector('.document-tab-menu[role="menu"]').getAttribute('aria-label') === longTitle + '的图纸操作' &&
+          local.getSnapshot().active.id === a.id,
+        'an inactive folder sheet opens its own actions without changing the active drawing',
       )
     } finally {
       tabRoot.unmount()
@@ -983,12 +1368,110 @@ export async function runWorkbenchSmoke() {
     }
   }
 
+  async function checkDiagramTypePicker() {
+    const initial = first.engine.getSnapshot().document
+    const searchLabel = '搜索图形、连线或图种'
+    const input = host.querySelector(`input[aria-label="${searchLabel}"]`)
+    const trigger = click('切换图种')
+    await tick()
+    const picker = host.querySelector('.diagram-type-picker:popover-open')
+    const { umlDiagramTypes } = await import('/src/core/uml.ts')
+    assert(
+      picker?.querySelectorAll('button').length === umlDiagramTypes.length &&
+        picker.querySelector('[aria-pressed="true"]')?.textContent.trim() === '用例图' &&
+        picker.querySelector('[aria-pressed="true"]') === document.activeElement &&
+        host.querySelectorAll('.shape-library input[type="search"]').length === 1,
+      'the compact type picker focuses its current type and shares the single sidebar search',
+    )
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await tick()
+    value(searchLabel, 'ER图')
+    assert(
+      !picker.matches(':popover-open') &&
+        host.querySelector('.palette-type-results button')?.textContent.trim() === 'E-R 图',
+      'diagram type search accepts E-R without spaces or hyphens',
+    )
+    input.focus()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await tick()
+    assert(
+      document.activeElement === input &&
+        !input.value &&
+        host.querySelector('.shape-library-group h3').textContent === 'E-R 图' &&
+        first.engine.getSnapshot().document === initial,
+      'choosing another type changes the palette without editing the drawing',
+    )
+    click('切换图种')
+    await tick()
+    flushSync(() =>
+      [...host.querySelectorAll('.diagram-type-picker button')]
+        .find((button) => button.textContent.trim() === '用例图').click(),
+    )
+    await tick()
+    assert(
+      document.activeElement === host.querySelector('.diagram-type-trigger') && !trigger.isConnected,
+      'choosing from the type picker returns focus to its compact control',
+    )
+    click('用例图')
+    const currentGrid = host.querySelector('.shape-library-group .palette-grid')
+    assert(currentGrid.hidden && getComputedStyle(currentGrid).display === 'none', 'the active notation group collapses')
+    click('用例图')
+    click('通用')
+    value(searchLabel, '跨页连接')
+    assert(
+      !!host.querySelector('.shape-library button[aria-label="跨页连接"]') &&
+        !host.querySelector('.shape-library button[aria-label="参与者"]'),
+      'the unified search finds less common shapes while the general section is collapsed',
+    )
+    value(searchLabel, '')
+    const common = host.querySelector('.shape-library button[aria-label="直线"]').parentElement
+    assert(common.hidden && getComputedStyle(common).display === 'none', 'clearing the search restores the collapsed state')
+    click('通用')
+    value(searchLabel, '纯文本')
+    assert(
+      host.querySelectorAll('.shape-library button[aria-label="纯文本"]').length === 1,
+      'search shows one shared annotation instead of repeating it among diagram groups',
+    )
+    value(searchLabel, '')
+  }
+
+  async function checkTemplateReturn() {
+    const list = host.querySelector('.library-content-area')
+    list.scrollTop = list.scrollHeight
+    const offset = list.scrollTop
+    const lastTemplate = [...list.querySelectorAll('[data-template]')].at(-1)
+    flushSync(() => lastTemplate.click())
+    await tick()
+    click('返回模板库')
+    await tick()
+    assert(
+      offset > 0 && host.querySelector('.library-content-area').scrollTop === offset &&
+        document.activeElement?.dataset.template === lastTemplate.dataset.template,
+      'returning from a template near the bottom restores its list offset and keyboard focus',
+    )
+  }
+
   async function checkPalettePreviews() {
     const shape = host.querySelector('.shape-library button[aria-label="参与者"]')
     const line = host.querySelector('.shape-library button[aria-label="单箭头"]')
+    const relation = host.querySelector('.shape-library button[aria-label^="包含 include"]')
+    const common = line?.parentElement
     assert(
-      [shape, line].every((item) => item?.querySelector('svg') && !item.textContent.trim() && item.draggable),
-      'the palette shows unlabeled glyphs but keeps accessible names and drag support',
+      relation?.parentElement === shape?.parentElement &&
+        common?.querySelectorAll('button').length === 28 &&
+        !!common.querySelector('button[aria-label="圆角矩形"]') &&
+        ['云朵', '标题分组框', '链接文字', '通用表格'].every((name) =>
+          common.querySelector(`button[aria-label="${name}"]`),
+        ) &&
+        !common.querySelector('button[aria-label="右箭头"]'),
+      'the general grid contains the curated shapes, document tools and lines',
+    )
+    assert(
+      [shape, line, relation].every((item) => item?.querySelector('svg') && item.draggable) &&
+        [...host.querySelectorAll('.shape-library .palette-item')].every(
+          (item) => !item.textContent.trim() && item.getAttribute('aria-label'),
+        ),
+      'the icon-only palette keeps accessible names and drag support',
     )
     const over = (button, relatedTarget) =>
       button.dispatchEvent(
@@ -1003,19 +1486,306 @@ export async function runWorkbenchSmoke() {
         !preview.closest('.library-content'),
       'hover opens a full shape preview outside the scrollable panel',
     )
-    shape.dispatchEvent(
-      new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse', relatedTarget: line }),
-    )
-    over(line, shape)
+    const gap = shape.parentElement
+    flushSync(() => shape.dispatchEvent(
+      new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse', relatedTarget: gap }),
+    ))
+    over(gap, shape)
+    gap.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse', relatedTarget: line }))
+    over(line, gap)
     await tick()
     assert(
-      host.querySelectorAll('.palette-preview').length === 1 &&
-        host.querySelector('.palette-preview').textContent.trim() === '单箭头',
-      'moving between items replaces the preview with the correct line',
+      host.querySelector('.palette-preview') === preview && preview.textContent.trim() === '单箭头',
+      'crossing the gap between palette items updates the same preview',
     )
     line.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await tick()
     assert(!host.querySelector('.palette-preview'), 'Escape dismisses the palette preview')
+  }
+
+  async function checkCanvasLabels() {
+    const { emptyDiagram, makeNode } = await import('/src/core/model.ts')
+    const module = makeNode('functionModule', { x: 100, y: 140 })
+    const sheet = await ws.create({
+      ...emptyDiagram('functionTree'),
+      nodes: [makeNode('functionRoot', { x: 56, y: 30 }), module],
+    })
+    const { engine } = sheet
+    const currentLabel = () => engine.getSnapshot().document.nodes.find(({ id }) => id === module.id).label
+    const input = () => host.querySelector('.canvas-label-editor textarea')
+    const doubleClick = async (id) => {
+      const shape = host.querySelector(`.canvas-host .x6-node[data-cell-id="${id}"] rect`)
+      if (!shape) throw Error('missing canvas shape ' + id)
+      const bounds = shape.getBoundingClientRect()
+      flushSync(() => shape.dispatchEvent(new MouseEvent('dblclick', {
+        bubbles: true,
+        detail: 2,
+        clientX: bounds.left + bounds.width / 2,
+        clientY: bounds.top + bounds.height / 2,
+      })))
+      await tick()
+    }
+    const key = (element, key, options) => flushSync(() => element.dispatchEvent(
+      new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, ...options }),
+    ))
+    try {
+      await tick()
+      await doubleClick(module.id)
+      assert(
+        input() === document.activeElement && input().value === module.label &&
+          getComputedStyle(input()).writingMode === 'vertical-rl',
+        'double-clicking a function module focuses its vertical canvas label editor',
+      )
+      value('图形文字', '')
+      key(input(), 'Enter')
+      await tick()
+      await doubleClick(module.id)
+      assert(input()?.value === '' && currentLabel() === '', 'a cleared label can be edited again on the canvas')
+      value('图形文字', '食材清单生成')
+      key(input(), 'Enter', { isComposing: true })
+      assert(input() && currentLabel() === '', 'IME confirmation keeps the canvas label editor open')
+      key(input(), 'Enter')
+      await tick()
+      assert(!input() && currentLabel() === '食材清单生成', 'Enter commits the newly added canvas label')
+      flushSync(() => engine.undo())
+      assert(currentLabel() === '', 'one undo restores the empty canvas label')
+      await doubleClick(module.id)
+      value('图形文字', '取消这次修改')
+      key(input(), 'Escape')
+      await tick()
+      assert(!input() && currentLabel() === '', 'Escape closes the canvas label editor without committing')
+
+      click('通用表格')
+      await tick()
+      const tableId = engine.getSnapshot().selection[0]
+      await doubleClick(tableId)
+      const firstCell = host.querySelector('textarea[aria-label="第 1 行第 1 列"]')
+      assert(firstCell === document.activeElement, 'double-clicking a table focuses its first editable cell')
+      value('第 1 行第 1 列', '食材')
+      key(firstCell, 'Enter')
+      click('添加列')
+      await tick()
+      const doc = engine.getSnapshot().document
+      const table = doc.nodes.find(({ id }) => id === tableId)
+      assert(
+        doc.diagramType === 'functionTree' && table.tableCells[0].join('|') === '食材|内容|备注|',
+        'editing and expanding the table preserves its cells and the active diagram type',
+      )
+
+      click('链接文字')
+      await tick()
+      const linkId = engine.getSnapshot().selection[0]
+      const address = host.querySelector('textarea[aria-label="链接地址"]')
+      address.focus()
+      value('链接地址', 'https://example.com/menu')
+      key(address, 'Enter')
+      await tick()
+      assert(
+        host.querySelector('.common-link-fields a')?.href === 'https://example.com/menu' &&
+          engine.getSnapshot().document.nodes.find(({ id }) => id === linkId).href === 'https://example.com/menu',
+        'a configured hyperlink can be opened from its properties',
+      )
+
+      click('矩形')
+      await tick()
+      const rectangleId = engine.getSnapshot().selection[0]
+      const shapeStyle = engine.getSnapshot().document.nodes.find(({ id }) => id === rectangleId).style
+      flushSync(() => engine.updateNode(rectangleId, { label: '', style: { ...shapeStyle, textColor: '#4e6288' } }))
+      await doubleClick(rectangleId)
+      assert(input()?.value === '', 'a plain empty rectangle opens an editable canvas label')
+      const resizeWidget = () => host.querySelector('.canvas-host .x6-widget-transform')
+      const selection = host.querySelector('.canvas-host .x6-widget-selection')
+      const editingStyle = getComputedStyle(input())
+      assert(
+        !resizeWidget().getClientRects().length && !selection.getClientRects().length &&
+          editingStyle.borderTopWidth === '0px' && editingStyle.backgroundColor === 'rgba(0, 0, 0, 0)' &&
+          editingStyle.boxShadow === 'none' && editingStyle.outlineStyle === 'none',
+        'inline editing shows the shape without selection handles or an input frame',
+      )
+      value('图形文字', '补充说明')
+      const field = input().getBoundingClientRect()
+      const overlay = input().parentElement.getBoundingClientRect()
+      assert(
+        Math.abs(field.top + field.height / 2 - overlay.top - overlay.height / 2) < 1 &&
+          editingStyle.color === 'rgb(78, 98, 136)',
+        'the typed label is centered and uses the shape text color',
+      )
+      flushSync(() => host.querySelector('.diagram-type-trigger').focus({ preventScroll: true }))
+      await tick()
+      assert(
+        !input() && engine.getSnapshot().document.nodes.find(({ id }) => id === rectangleId).label === '补充说明',
+        'moving focus away from an ordinary shape commits its canvas label',
+      )
+      assert(
+        resizeWidget()?.getClientRects().length && engine.getSnapshot().selection.includes(rectangleId),
+        'finishing the label immediately restores the selected shape resize handles',
+      )
+    } finally {
+      await ws.close(sheet.id)
+      await ws.open(firstId)
+      await tick()
+    }
+  }
+
+  async function checkErConnector() {
+    const { emptyDiagram, makeNode } = await import('/src/core/model.ts')
+    const { CanvasAdapter } = await import('/src/canvas/adapter.ts')
+    const a = makeNode('erEntity', { x: 50, y: 60 })
+    const b = makeNode('erRelationship', { x: 430, y: 60 })
+    const attribute = makeNode('erAttribute', { x: 450, y: 260 })
+    const tables = [40, 410].map((x) => makeNode('erTable', { x, y: 410 }))
+    const sheet = await ws.create({ ...emptyDiagram('er'), nodes: [a, b, attribute, ...tables] })
+    const { engine } = sheet
+    // A second real canvas drives the X6 terminal events on the same document as the workbench.
+    const surface = document.createElement('div')
+    Object.assign(surface.style, { position: 'fixed', left: '-5000px', width: '800px', height: '550px' })
+    document.body.append(surface)
+    const errors = []
+    const adapter = new CanvasAdapter(surface, engine, (message) => errors.push(message), () => {}, () => {})
+    const graph = adapter.graph
+    const documentEdge = (id) => engine.getSnapshot().document.edges.find((edge) => edge.id === id)
+    const press = (input, key) => flushSync(() => input.dispatchEvent(
+      new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+    ))
+    const edit = async (id, ratio, field, text, key = 'Enter') => {
+      const path = host.querySelector(`.canvas-host [data-cell-id="${id}"] .aidraw-edge-ink`)
+      if (!path) throw Error('missing E-R connector path')
+      const point = path.getPointAtLength(path.getTotalLength() * ratio).matrixTransform(path.getScreenCTM())
+      flushSync(() => path.dispatchEvent(new MouseEvent('dblclick', {
+        bubbles: true, detail: 2, clientX: point.x, clientY: point.y,
+      })))
+      await tick()
+      const input = host.querySelector('.edge-end-label-editor textarea')
+      assert(input?.getAttribute('aria-label') === field && input === document.activeElement, 'double-click focuses ' + field)
+      value(field, text)
+      press(input, key)
+      await tick()
+    }
+    try {
+      await tick()
+      const tools = host.querySelectorAll('.shape-library-group:first-of-type .palette-relation')
+      assert(tools.length === 1 && tools[0].getAttribute('aria-label').startsWith('E-R 连线'), 'E-R palette has one connector')
+      flushSync(() => tools[0].click())
+      const id = engine.getSnapshot().selection[0]
+      assert(documentEdge(id).pendingRelation === 'erAuto', 'the palette creates a pending automatic connector')
+      graph.getCellById(id).setSource({ cell: a.id })
+      await tick()
+      assert(documentEdge(id).source === a.id && documentEdge(id).pendingRelation === 'erAuto', 'a single attached end can be saved')
+      graph.getCellById(id).setTarget({ cell: b.id })
+      await tick()
+      assert(documentEdge(id).kind === 'erParticipation' && !documentEdge(id).pendingRelation, 'attaching the second end resolves participation')
+      await edit(id, 0.16, '起点基数', 'n')
+      await edit(id, 0.84, '终点文字', '负责')
+      assert(documentEdge(id).sourceMultiplicity === 'n' && documentEdge(id).targetRole === '负责', 'opposite end edits retain their independent values')
+      await edit(id, 0.16, '起点基数', '1', 'Escape')
+      assert(documentEdge(id).sourceMultiplicity === 'n', 'Escape leaves the previous cardinality intact')
+      flushSync(() => engine.undo())
+      assert(!documentEdge(id).targetRole && documentEdge(id).sourceMultiplicity === 'n', 'undo removes only the last endpoint annotation')
+      const svg = renderSvg(engine.getSnapshot().document).svg
+      assert(svg.includes('>n</tspan>'), 'export preserves the typed cardinality')
+      graph.getCellById(id).setTarget({ cell: attribute.id })
+      await tick()
+      assert(documentEdge(id).kind === 'erAttributeLink' && !documentEdge(id).sourceMultiplicity, 'reconnecting a line updates its type and clears invalid cardinality')
+      const direct = graph.options.connecting.createEdge.call(graph)
+      graph.addEdge(direct)
+      direct.setSource({ cell: b.id })
+      direct.setTarget({ cell: a.id })
+      await tick()
+      assert(documentEdge(direct.id)?.kind === 'erParticipation', 'a connector started at a node resolves in reverse drawing direction')
+      const tableEdge = graph.options.connecting.createEdge.call(graph)
+      graph.addEdge(tableEdge)
+      tableEdge.setSource({ cell: tables[0].id })
+      tableEdge.setTarget({ cell: tables[1].id })
+      await tick()
+      await edit(tableEdge.id, 0.15, '起点基数', '1')
+      await edit(tableEdge.id, 0.85, '终点基数', 'n')
+      assert(documentEdge(tableEdge.id).sourceMultiplicity === '1' && documentEdge(tableEdge.id).targetMultiplicity === 'n', 'both ends of a table relationship accept typed cardinalities')
+      await edit(tableEdge.id, 0.80, '终点基数', '')
+      assert(!documentEdge(tableEdge.id).targetMultiplicity && documentEdge(tableEdge.id).sourceMultiplicity === '1', 'clearing one end preserves the other cardinality')
+      assert(!errors.length, 'accepted E-R connections produce no canvas error')
+    } finally {
+      adapter.destroy()
+      surface.remove()
+      await ws.close(sheet.id)
+      await ws.open(firstId)
+      await tick()
+    }
+  }
+
+  async function checkSpecializedPalette() {
+    const { emptyDiagram } = await import('/src/core/model.ts')
+    const temporary = []
+    const open = async (type) => {
+      const sheet = await ws.create(emptyDiagram(type))
+      temporary.push(sheet.id)
+      await tick()
+      return sheet.engine
+    }
+    const diagramButton = (label) => {
+      const selector = `.shape-library-group:first-of-type button[aria-label^="${label}"]`
+      const button = host.querySelector(selector)
+      if (!button) throw Error(`missing diagram tool ${label}`)
+      return button
+    }
+
+    try {
+      const communication = await open('communication')
+      assert(
+        diagramButton('编号消息').getAttribute('aria-disabled') === 'true',
+        'the communication palette explains when a numbered message can be added',
+      )
+      click('参与者')
+      const actor = communication.getSnapshot().selection[0]
+      click('控制对象')
+      const controller = communication.getSnapshot().selection[0]
+      flushSync(() => communication.connect(actor, controller, 'communicationLink'))
+      await tick()
+      flushSync(() => diagramButton('编号消息').click())
+      await tick()
+      const dialogue = communication.getSnapshot().document
+      assert(
+        dialogue.diagramType === 'communication' &&
+          dialogue.nodes.some(({ label }) => label === '«control»\n控制器') &&
+          dialogue.edges[0].messages[0].number === '1' &&
+          host.querySelector('.member-row summary')?.textContent.trim() === '1: 新消息',
+        'the communication palette adds typed objects and numbered messages and opens their editor',
+      )
+
+      const seq = await open('sequence')
+      const fragment = diagramButton('循环片段 loop')
+      const canvas = host.querySelector('.canvas-host')
+      const bounds = canvas.getBoundingClientRect()
+      const transfer = new DataTransfer()
+      const drag = (target, type) => flushSync(() => target.dispatchEvent(new DragEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        dataTransfer: transfer,
+        clientX: bounds.left + bounds.width / 2,
+        clientY: bounds.top + bounds.height / 2,
+      })))
+      drag(fragment, 'dragstart')
+      drag(canvas, 'dragover')
+      assert(!!canvas.querySelector('.canvas-drop-preview'), 'dragging a sequence fragment shows a canvas preview')
+      drag(canvas, 'drop')
+      drag(fragment, 'dragend')
+      assert(
+        seq.getSnapshot().document.nodes[0].fragment.operator === 'loop',
+        'a dragged sequence fragment keeps the operator selected in its palette',
+      )
+
+      const architecture = await open('architecture')
+      flushSync(() => diagramButton('直角箭头').click())
+      const layers = architecture.getSnapshot().document
+      assert(
+        layers.diagramType === 'architecture' && layers.edges[0].routing === 'orthogonal' &&
+          layers.edges[0].lineStyle.end === 'solid',
+        'specialized architecture arrows preserve the original diagram type',
+      )
+    } finally {
+      for (const id of temporary) await ws.close(id)
+      await ws.open(firstId)
+      await tick()
+    }
   }
 
   function checkFreeLineDrop() {
@@ -1077,7 +1847,7 @@ export async function runWorkbenchSmoke() {
     const left = () => host.querySelector('#studio-library').offsetWidth
     const right = () => host.querySelector('#studio-inspector').offsetWidth
     const main = host.querySelector('.main-area')
-    const zoom = host.querySelector('.zoom-control > span').textContent
+    const zoom = host.querySelector('.zoom-percentage').value
     const doc = first.engine.getSnapshot().document
     const [initialLeft, initialRight, initialCanvas] = [left(), right(), main.offsetWidth]
     const pointer = (handle, type, clientX) =>
@@ -1109,7 +1879,7 @@ export async function runWorkbenchSmoke() {
       right() === initialRight + 68 &&
         left() === initialLeft + 48 &&
         first.engine.getSnapshot().document === doc &&
-        host.querySelector('.zoom-control > span').textContent === zoom,
+        host.querySelector('.zoom-percentage').value === zoom,
       'dragging the right divider preserves the library width, diagram and zoom',
     )
     const saved = JSON.parse(localStorage.getItem(sidebarKey))
@@ -1143,6 +1913,81 @@ export async function runWorkbenchSmoke() {
       left() === finalLeft && right() === shared,
       'a new workbench restores both widths from browser storage',
     )
+  }
+
+  function checkPreviewMenu() {
+    const previewOptions = host.querySelector('.ai-preview-more')
+    const optionsTrigger = previewOptions.querySelector('summary')
+    optionsTrigger.focus()
+    flushSync(() => optionsTrigger.click())
+    assert(previewOptions.open, 'preview actions open within the current AI review')
+    flushSync(() => optionsTrigger.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Escape', bubbles: true, cancelable: true,
+    })))
+    assert(!previewOptions.open && document.activeElement === optionsTrigger &&
+      host.querySelector('.ai-review .ai-preview-toggle').getAttribute('aria-expanded') === 'true',
+      'closing the preview menu keeps the review open and restores keyboard focus')
+  }
+
+  async function checkChatReadingPosition() {
+    const { summarizeAiConversation } = await import('/src/persistence/ai-history.ts')
+    const chat = emptyAiConversation()
+    chat.turns = Array.from({ length: 32 }, (_, id) => ({
+      id, role: id % 2 ? 'assistant' : 'user', text: `第 ${id + 1} 条消息。请核对图纸内容。`,
+    }))
+    chat.collectionBatch = {
+      id: 'reading-test', turnId: 9, title: '图纸预览', facts: '', delivery: 'checked',
+      tasks: ['借阅用例', '归还用例'].map((title) => ({
+        kind: 'usecase', title, requirements: title, candidate: compileSpec(librarySpec()),
+      })),
+    }
+    await aiHistory.save(chat, summarizeAiConversation(chat))
+    root.unmount()
+    root = createRoot(host)
+    mount()
+    click('AI 画图')
+    const thread = host.querySelector('.ai-thread')
+    const rows = () => [...thread.querySelectorAll('.ai-collection-row button[aria-expanded]')]
+    for (let i = 0; i < 30 && rows().length !== 2; i++) await tick()
+    assert(rows().length === 2, 'the saved conversation restores both previews')
+    const [first, second] = rows()
+    first.scrollIntoView({ block: 'center' })
+    flushSync(() => first.click())
+    await tick()
+    second.scrollIntoView({ block: 'center' })
+    await tick()
+    const offset = () => second.getBoundingClientRect().top - thread.getBoundingClientRect().top
+    const before = offset()
+    flushSync(() => second.click())
+    await tick()
+    assert(second.getAttribute('aria-expanded') === 'true' && first.getAttribute('aria-expanded') === 'false',
+      'switching previews closes the previous diagram and opens the selected one')
+    assert(Math.abs(offset() - before) <= 1, 'opening a different historical preview preserves the reading anchor')
+    click('对话记录')
+    await tick()
+    click('对话记录')
+    await tick()
+    assert(Math.abs(offset() - before) <= 1, 'returning from history keeps the same reading position')
+    const originalFetch = window.fetch
+    let reply
+    window.fetch = (url, options) => url === '/api/diagrams/generate'
+      ? new Promise((resolve) => { reply = resolve })
+      : originalFetch(url, options)
+    try {
+      value('描述要画或修改的内容', '介绍一下用例图中的参与者')
+      click('发送')
+      for (let i = 0; i < 30 && !reply; i++) await tick()
+      assert(!!reply, 'the new question awaits a reply')
+      second.scrollIntoView({ block: 'center' })
+      await tick()
+      const reading = offset()
+      reply(Response.json({ action: 'reply', message: '参与者代表与系统交互的角色。' }))
+      for (let i = 0; i < 30 && !thread.textContent.includes('参与者代表'); i++) await tick()
+      assert(thread.textContent.includes('参与者代表') && Math.abs(offset() - reading) <= 1,
+        'a new reply arrives without pulling a reader away from a historical preview')
+    } finally {
+      window.fetch = originalFetch
+    }
   }
 
   async function checkCourseworkChat() {
@@ -1216,8 +2061,9 @@ export async function runWorkbenchSmoke() {
         'one chat retains coursework across separate generated diagrams',
       )
       assert(
-        chat.querySelectorAll('.ai-coursework-diagram').length === 2,
-        'saved coursework drawings are listed in the same conversation',
+        !chat.querySelector('.ai-coursework') &&
+          (await aiHistory.load()).conversation?.diagramIds.join() === [activity.id, usecase.id].join(),
+        'saved drawings remain associated with the conversation without a header listing',
       )
       const action = activity.engine.getSnapshot().document.nodes.find((n) => n.kind === 'action')
       answer = { action: 'edit', operations: [{ type: 'rename', id: action.id, name: '确认课设材料' }] }
@@ -1321,19 +2167,15 @@ export async function runWorkbenchSmoke() {
         'a cross-diagram change is independently undoable on its target drawing',
       )
       click('新对话')
-      assert(
-        !chat.querySelector('.ai-coursework') && !chat.querySelector('.ai-turn'),
-        'a new chat starts with no coursework materials or drawing shortcuts',
-      )
+      assert(!chat.querySelector('.ai-turn'), 'a new chat starts with no previous messages')
       click('对话记录')
       const savedCourse = host.querySelector('.ai-history li:first-child button').title
       click(savedCourse)
       await tick()
       const stored = await aiHistory.load()
       assert(
-        stored.conversation?.diagramIds.join() === [activity.id, usecase.id].join() &&
-          host.querySelectorAll('.ai-coursework-diagram').length === 2,
-        'opening a history item restores its own diagram shortcuts',
+        stored.conversation?.diagramIds.join() === [activity.id, usecase.id].join(),
+        'opening a history item restores its diagram associations',
       )
       for (const [daysAgo, title] of [
         [1, '昨天的图纸'],
@@ -1357,7 +2199,6 @@ export async function runWorkbenchSmoke() {
       const restored = host.querySelector('#ai-drawing-panel')
       assert(
         restored.querySelector('.ai-thread').textContent.includes('确认课设材料') &&
-          restored.querySelectorAll('.ai-coursework-diagram').length === 2 &&
           restored.querySelector('.ai-cross-review [data-status="applied"]'),
         'a new app instance restores the active chat and its saved transcript from IndexedDB',
       )
@@ -1397,7 +2238,7 @@ export async function runWorkbenchSmoke() {
       await tick()
       assert(
         restored.querySelector('.ai-thread').textContent.includes('有哪些参与者？') &&
-          restored.querySelector('.ai-coursework').textContent.includes('需求.txt') &&
+          (await aiHistory.load()).conversation?.references.some((file) => file.name === '需求.txt') &&
           !restored.querySelector('.ai-preview-unavailable') &&
           !!restored.querySelector('.ai-review'),
         'another saved chat restores its attachment and unapplied diagram preview',

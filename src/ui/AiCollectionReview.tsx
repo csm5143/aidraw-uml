@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react'
-import { FolderOpen } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { ArrowUpRight, FileText, FolderOpen } from 'lucide-react'
 import { diagramDefinitions } from '../core/uml'
 import { awaitsCollectionReply, type AiCollectionBatch } from '../generation/ai-collection'
 import { GenerationPreview } from './GenerationPreview'
+import { revealChange } from './change-feedback'
 
 export function AiCollectionReview({
   batch,
+  activeId,
   running,
   busy,
   writable,
@@ -13,7 +15,6 @@ export function AiCollectionReview({
   problems,
   focus,
   onSave,
-  onCheck,
   onRun,
   onSupplement,
   onPause,
@@ -23,6 +24,7 @@ export function AiCollectionReview({
   onError,
 }: {
   batch: AiCollectionBatch
+  activeId?: string
   running?: number
   busy: boolean
   writable: boolean
@@ -30,7 +32,6 @@ export function AiCollectionReview({
   problems: { diagramId: string; diagramTitle: string; title: string; cells: string[] }[]
   focus?: { id: string; cells: string[] }
   onSave: () => void
-  onCheck: () => void
   onRun: (index?: number) => void
   onSupplement: (index: number) => void
   onPause: () => void
@@ -40,12 +41,21 @@ export function AiCollectionReview({
   onError: (message: string) => void
 }) {
   const [expanded, setExpanded] = useState<number>()
+  const focusedRow = useRef<HTMLDivElement>(null)
+  const focusedIndex = focus ? batch.tasks.findIndex((task) => task.candidate?.document.id === focus.id) : -1
   useEffect(() => {
-    if (!focus) return
-    const index = batch.tasks.findIndex((task) => task.candidate?.document.id === focus.id)
-    if (index !== -1) setExpanded(index)
-  }, [focus, batch.tasks])
+    if (focusedIndex < 0) return
+    setExpanded(focusedIndex)
+    const frame = requestAnimationFrame(() => focusedRow.current?.scrollIntoView({ block: 'nearest' }))
+    return () => cancelAnimationFrame(frame)
+  }, [focus, focusedIndex])
   const ready = batch.tasks.filter((task) => task.candidate || task.diagramId).length
+  const progress = useRef<HTMLSpanElement>(null)
+  const previousReady = useRef(ready)
+  useLayoutEffect(() => {
+    if (ready > previousReady.current) revealChange(progress.current)
+    previousReady.current = ready
+  }, [ready])
   const savable = batch.tasks.some((task) => task.candidate && !task.diagramId)
   const queued = batch.tasks.some(
     (task) => !task.candidate && !task.diagramId && !task.error && !awaitsCollectionReply(task),
@@ -53,75 +63,111 @@ export function AiCollectionReview({
   return (
     <section className="ai-review ai-collection-review" aria-label={batch.title}>
       <header>
-        <FolderOpen size={16} aria-hidden="true" />
-        <strong>{batch.title}</strong>
-        <span aria-live="polite">
+        <span className="library-item-icon library-folder-icon">
+          <FolderOpen size={18} aria-hidden="true" />
+        </span>
+        <strong title={batch.title}>{batch.title}</strong>
+        <span ref={progress} className="ai-collection-progress" aria-live="polite">
           已完成 {ready}/{batch.tasks.length}
         </span>
       </header>
+      {batch.delivery === 'pending' && (
+        <p className="ai-collection-delivery" role="status">
+          正在核对整套图
+        </p>
+      )}
+      {batch.delivery === 'unavailable' && (
+        <p className="ai-collection-delivery" role="status">
+          跨图核对未完成，可以继续预览或保存图纸。
+        </p>
+      )}
       <ul className="ai-collection-rows">
-        {batch.tasks.map((task, index) => (
-          <li key={`${task.kind}:${task.title}`}>
-            <div className="ai-collection-row">
-              <div>
-                <small>{diagramDefinitions[task.kind].name}</small>
+        {batch.tasks.map((task, index) => {
+          const label = (
+            <>
+              <FileText className="ai-collection-file-icon" size={16} aria-hidden="true" />
+              <span className="ai-collection-label">
                 <b title={task.title}>{task.title}</b>
-              </div>
-              {task.diagramId ? (
-                <button type="button" className="button" onClick={() => onOpen(task.diagramId!)}>
-                  打开
-                </button>
-              ) : task.candidate ? (
+                <small>{diagramDefinitions[task.kind].name}</small>
+              </span>
+            </>
+          )
+          const id = task.diagramId
+          return (
+            <li key={`${task.kind}:${task.title}`}>
+              {id ? (
                 <button
                   type="button"
-                  className="button"
-                  aria-expanded={expanded === index}
-                  onClick={() => setExpanded(expanded === index ? undefined : index)}
+                  className="ai-collection-row ai-collection-open"
+                  aria-label={`打开「${task.title}」`}
+                  aria-current={id === activeId ? 'true' : undefined}
+                  title={`打开「${task.title}」`}
+                  onClick={() => onOpen(id)}
                 >
-                  {expanded === index ? '收起' : '预览'}
+                  {label}
+                  <ArrowUpRight className="ai-collection-open-icon" size={16} aria-hidden="true" />
                 </button>
-              ) : awaitsCollectionReply(task) ? (
+              ) : (
+                <div className="ai-collection-row" ref={index === focusedIndex ? focusedRow : undefined}>
+                  {label}
+                  {task.candidate ? (
+                    <button
+                      type="button"
+                      className="button quiet"
+                      aria-expanded={expanded === index}
+                      onClick={() => setExpanded((current) => (current === index ? undefined : index))}
+                    >
+                      {expanded === index ? '收起' : '预览'}
+                    </button>
+                  ) : awaitsCollectionReply(task) ? (
+                    <button
+                      type="button"
+                      className="button quiet"
+                      disabled={busy || checking || !writable}
+                      aria-label={`补充「${task.title}」的资料`}
+                      onClick={() => onSupplement(index)}
+                    >
+                      补充资料
+                    </button>
+                  ) : task.error ? (
+                    <button
+                      type="button"
+                      className="button quiet"
+                      disabled={busy}
+                      onClick={() => onRun(index)}
+                    >
+                      重试
+                    </button>
+                  ) : (
+                    <span className="ai-collection-state">{running === index ? '正在生成' : '待生成'}</span>
+                  )}
+                </div>
+              )}
+              {(task.error || awaitsCollectionReply(task)) && <p>{task.error || task.needsInfo}</p>}
+              {!!task.candidate?.warnings.length && expanded === index && (
+                <p>{task.candidate.warnings.join(' ')}</p>
+              )}
+              {expanded === index && task.candidate && (
+                <GenerationPreview
+                  candidate={task.candidate}
+                  highlightIds={focus?.id === task.candidate.document.id ? focus.cells : undefined}
+                  onError={onError}
+                  checkRoutes
+                />
+              )}
+              {task.deliveryUndo && task.candidate && (
                 <button
                   type="button"
                   className="button"
                   disabled={busy || checking || !writable}
-                  aria-label={`补充「${task.title}」的资料`}
-                  onClick={() => onSupplement(index)}
+                  onClick={() => onUndo(task.candidate!.document.id)}
                 >
-                  补充资料
+                  撤销改动
                 </button>
-              ) : task.error ? (
-                <button type="button" className="button" disabled={busy} onClick={() => onRun(index)}>
-                  重试
-                </button>
-              ) : (
-                <span>{running === index ? '正在生成' : '待生成'}</span>
               )}
-            </div>
-            {(task.error || awaitsCollectionReply(task)) && <p>{task.error || task.needsInfo}</p>}
-            {!!task.candidate?.warnings.length && expanded === index && (
-              <p>{task.candidate.warnings.join(' ')}</p>
-            )}
-            {expanded === index && task.candidate && (
-              <GenerationPreview
-                candidate={task.candidate}
-                highlightIds={focus?.id === task.candidate.document.id ? focus.cells : undefined}
-                onError={onError}
-                checkRoutes
-              />
-            )}
-            {task.deliveryUndo && task.candidate && (
-              <button
-                type="button"
-                className="button"
-                disabled={busy || checking || !writable}
-                onClick={() => onUndo(task.candidate!.document.id)}
-              >
-                撤销改动
-              </button>
-            )}
-          </li>
-        ))}
+            </li>
+          )
+        })}
       </ul>
       {problems.length > 0 && (
         <details className="ai-delivery-local">
@@ -150,11 +196,6 @@ export function AiCollectionReview({
         {batch.paused && queued && (
           <button type="button" className="button" disabled={busy} onClick={() => onRun()}>
             继续生成
-          </button>
-        )}
-        {ready > 0 && (
-          <button type="button" className="button" disabled={busy || checking} onClick={onCheck}>
-            交付检查
           </button>
         )}
         {savable && (

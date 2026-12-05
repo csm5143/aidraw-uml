@@ -3,7 +3,7 @@ import type { Diagram, DiagramEdge, Point, UmlRelationKind } from './model'
 
 export type FreeLineStyle = NonNullable<DiagramEdge['lineStyle']>
 export type FreeLinePreset = { name: string; routing: DiagramEdge['routing']; style: FreeLineStyle }
-export type PaletteLine = FreeLinePreset | UmlRelationKind
+export type PaletteLine = FreeLinePreset | UmlRelationKind | 'erAuto'
 
 const solid: FreeLineStyle = { pattern: 'solid', start: 'none', end: 'none' }
 export const freeLinePresets: FreeLinePreset[] = [

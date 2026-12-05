@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { EditorEngine } from '../core/editor'
+import { crossesNode } from '../core/checks'
 import { emptyDiagram, makeEdge, makeNode } from '../core/model'
 import { compileActivity } from './activity-compile'
 import { activitySamples } from './activity-samples'
 import { ecommerceDfd } from './dfd-complex.fixture'
 import { compileDfd } from './dfd-draft'
-import { applyRouteOptimization, buildRouteOptimization } from './route-optimization'
+import {
+  applyRouteOptimization,
+  buildRouteOptimization,
+  repairObstructedPreviewRoutes,
+} from './route-optimization'
 
 function classWithCrowdedLines() {
   const doc = emptyDiagram('class')
@@ -27,6 +32,19 @@ const semantics = (doc: ReturnType<typeof emptyDiagram>) =>
   doc.edges.map(({ id, kind, source, target, label, guard }) => [id, kind, source, target, label, guard])
 
 describe('whole-drawing route preview', () => {
+  it('repairs a newly generated obstructed route while preserving graph semantics', () => {
+    const doc = classWithCrowdedLines()
+    doc.edges = doc.edges.slice(0, 1)
+    const center = doc.nodes[0].y + doc.nodes[0].height / 2
+    doc.nodes.push({ ...makeNode('class', { x: 340, y: center - 10 }), label: '发票', width: 50, height: 20 })
+    expect(crossesNode(doc, doc.edges[0])).toBe(true)
+    const preview = repairObstructedPreviewRoutes(doc)
+    expect(crossesNode(preview, preview.edges[0])).toBe(false)
+    expect(semantics(preview)).toEqual(semantics(doc))
+    expect(preview.nodes).toEqual(doc.nodes)
+    expect(repairObstructedPreviewRoutes(preview)).toBe(preview)
+  })
+
   it('previews without mutating the drawing and commits a single undoable edit', () => {
     const engine = new EditorEngine(classWithCrowdedLines())
     const base = engine.getSnapshot().document

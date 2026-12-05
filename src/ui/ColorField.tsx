@@ -1,7 +1,20 @@
 import { ChevronDown, Pipette } from 'lucide-react'
-import { useId, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
+import {
+  createContext,
+  useContext,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type PointerEvent,
+  type ReactNode,
+  type RefObject,
+  type SetStateAction,
+} from 'react'
 import { createPortal } from 'react-dom'
 import type { EditorEngine } from '../core/editor'
+import { useDisplayedMenu } from './useDisplayedMenu'
 
 type Hsv = { hue: number; saturation: number; value: number }
 type EyeDropper = new () => { open(options: { signal: AbortSignal }): Promise<{ sRGBHex: string }> }
@@ -48,36 +61,101 @@ function normalizeHex(input: string) {
   if (/^[a-f\d]{3}$/i.test(raw)) return '#' + [...raw.toLowerCase()].map((char) => char.repeat(2)).join('')
 }
 
-export function ColorField({
-  engine,
-  label,
-  value,
-  onChange,
-}: {
+type ColorFieldProps = {
   engine: EditorEngine
   label: string
   value: string
   onChange: (color: string) => void
-}) {
-  const id = useId()
-  const trigger = useRef<HTMLButtonElement>(null)
+}
+type PickerTarget = ColorFieldProps & { id: string; button: HTMLButtonElement; host: Element }
+const PickerContext = createContext<{
+  active?: string
+  setTarget: Dispatch<SetStateAction<PickerTarget | undefined>>
+} | null>(null)
+
+// Selecting another cell replaces its inspector. The picker can finish closing independently.
+export function ColorPickerLayer({ children }: { children: ReactNode }) {
+  const [target, setTarget] = useState<PickerTarget>()
   const panel = useRef<HTMLFormElement>(null)
+  const displayed = useDisplayedMenu(target, panel)
+  return (
+    <PickerContext.Provider value={{ active: target?.id, setTarget }}>
+      {children}
+      {displayed &&
+        createPortal(
+          <ColorPicker
+            key={displayed.id}
+            target={displayed}
+            open={!!target}
+            panel={panel}
+            setTarget={setTarget}
+          />,
+          displayed.host,
+        )}
+    </PickerContext.Provider>
+  )
+}
+
+export function ColorField(props: ColorFieldProps) {
+  const { label, value } = props
+  const id = useId()
+  const { active, setTarget } = useContext(PickerContext)!
+  const open = active === id
+  useLayoutEffect(() => {
+    if (open) return () => setTarget((current) => (current?.id === id ? undefined : current))
+  }, [id, open, setTarget])
+  return (
+    <div className="color-control">
+      <span>{label}</span>
+      <button
+        type="button"
+        className="color-trigger"
+        aria-label={label}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={({ currentTarget: button }) =>
+          setTarget(
+            open
+              ? undefined
+              : {
+                  ...props,
+                  id,
+                  button,
+                  host: button.closest('.workspace-root') ?? document.body,
+                },
+          )
+        }
+      >
+        <span className="color-chip" aria-hidden="true" style={{ background: value }} />
+        <span>{value.toUpperCase()}</span>
+        <ChevronDown size={12} aria-hidden="true" />
+      </button>
+    </div>
+  )
+}
+
+function ColorPicker({
+  target,
+  open,
+  panel,
+  setTarget,
+}: {
+  target: PickerTarget
+  open: boolean
+  panel: RefObject<HTMLFormElement | null>
+  setTarget: Dispatch<SetStateAction<PickerTarget | undefined>>
+}) {
+  const { id, button, label, engine, value, onChange } = target
   const hexInput = useRef<HTMLInputElement>(null)
   const sampling = useRef<AbortController>(null)
   const screenPicker = (window as Window & { EyeDropper?: EyeDropper }).EyeDropper
-  const [open, setOpen] = useState(false)
   const [hex, setHex] = useState(value)
   const [hsv, setHsv] = useState(() => fromHex(value))
   const [error, setError] = useState('')
   const close = (restoreFocus: boolean) => {
-    setOpen(false)
-    if (restoreFocus) trigger.current?.focus({ preventScroll: true })
-  }
-  const begin = () => {
-    setHex(value)
-    setHsv(fromHex(value))
-    setError('')
-    setOpen(true)
+    setTarget(undefined)
+    if (restoreFocus && button.isConnected) button.focus({ preventScroll: true })
   }
   const setColor = (next: Hsv) => {
     setHsv(next)
@@ -85,14 +163,16 @@ export function ColorField({
     setError('')
   }
   useLayoutEffect(() => {
-    if (!open || !panel.current || !trigger.current) return
-    const button = trigger.current
+    if (!open || !panel.current) return
+    setHex(value)
+    setHsv(fromHex(value))
+    setError('')
     const popup = panel.current
     const updatePosition = () => {
       const anchor = button.getBoundingClientRect()
       const scroller = button.closest('.properties-scroll')?.getBoundingClientRect()
       if (!anchor.height || (scroller && (anchor.bottom <= scroller.top || anchor.top >= scroller.bottom))) {
-        setOpen(false)
+        setTarget(undefined)
         return
       }
       const { offsetWidth: width, offsetHeight: height } = popup
@@ -105,7 +185,8 @@ export function ColorField({
       popup.dataset.side = above ? 'above' : 'below'
     }
     const dismissOutside = (event: Event) => {
-      if (!event.composedPath().includes(button) && !event.composedPath().includes(popup)) setOpen(false)
+      if (!event.composedPath().includes(button) && !event.composedPath().includes(popup))
+        setTarget(undefined)
     }
     updatePosition()
     hexInput.current?.focus({ preventScroll: true })
@@ -125,7 +206,7 @@ export function ColorField({
       window.removeEventListener('resize', updatePosition)
       window.removeEventListener('scroll', updatePosition, true)
     }
-  }, [open])
+  }, [open, button, panel, setTarget, value])
 
   const moveShade = (event: PointerEvent<HTMLDivElement>) => {
     const rect = event.currentTarget.getBoundingClientRect()
@@ -149,9 +230,11 @@ export function ColorField({
       if (sampling.current === controller) sampling.current = null
     }
   }
-  const popup = (
+  return (
     <form
       className="color-popover"
+      data-menu-open={open}
+      inert={!open}
       id={id}
       role="dialog"
       aria-label={label}
@@ -164,6 +247,7 @@ export function ColorField({
       }}
       onSubmit={(event) => {
         event.preventDefault()
+        if (!open) return
         const color = normalizeHex(hex)
         if (!color) {
           setError('请输入 3 位或 6 位十六进制颜色。')
@@ -270,26 +354,5 @@ export function ColorField({
         </button>
       </div>
     </form>
-  )
-
-  return (
-    <div className="color-control">
-      <span>{label}</span>
-      <button
-        type="button"
-        className="color-trigger"
-        ref={trigger}
-        aria-label={label}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-controls={open ? id : undefined}
-        onClick={() => (open ? close(true) : begin())}
-      >
-        <span className="color-chip" aria-hidden="true" style={{ background: value }} />
-        <span>{value.toUpperCase()}</span>
-        <ChevronDown size={12} aria-hidden="true" />
-      </button>
-      {open && createPortal(popup, trigger.current?.closest('.workspace-root') ?? document.body)}
-    </div>
   )
 }

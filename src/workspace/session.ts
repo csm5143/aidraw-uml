@@ -441,39 +441,39 @@ export class WorkspaceSession {
       }
     })
   }
-  trash(id: string, restore = false) {
+  deleteDiagram(id: string) {
     return this.run(async () => {
       await this.prepare()
       const target = this.sessions.get(id)
-      if (!restore && target) {
+      if (target) {
+        if (target !== this.snapshot.active) {
+          target.guard?.()
+          target.engine.flushEdit()
+          target.autosave.schedule(target.engine.getSnapshot().document)
+        }
         await target.autosave.flush()
         if (
           target.autosave.dirty &&
           (this.writable || target.downloadedRevision !== target.engine.getSnapshot().document.revision)
         )
-          throw Error('此图有未保存改动，请先保存或下载最新源文件再移入回收站')
+          throw Error('此图有未保存改动，请先保存或下载最新源文件再删除')
       }
-      const next = await this.repository.trash(id, restore)
-      if (!restore) {
-        const adjacent = this.neighbor(id)
-        target?.unsubscribe?.()
-        target?.autosave.dispose()
-        this.sessions.delete(id)
-        if (this.snapshot.active?.id === id) {
-          this.emit({ active: undefined })
-          const openTab = adjacent
-          if (openTab) {
-            await this.load(openTab.id)
-            return
-          }
-          if (this.keepCanvasOpen && this.sessions.size === 0) {
-            await this.loadNewDraft()
-            return
-          }
-          if (next) await this.load(next)
-        }
-      }
+      const active = this.snapshot.active?.id === id
+      const adjacent = this.neighbor(id)
+      const slot = this.slot(id)
+      const next = await this.repository.deleteDiagram(id)
+      target?.unsubscribe?.()
+      target?.autosave.dispose()
+      this.sessions.delete(id)
+      if (this.collectionTabs.get(slot) === id) this.collectionTabs.delete(slot)
+      if (active) this.emit({ active: undefined })
       await this.refresh()
+      if (active) {
+        const openTab = adjacent ?? this.visibleTabs().at(-1)
+        if (openTab) await this.load(openTab.id)
+        else if (this.keepCanvasOpen) await this.loadNewDraft()
+        else if (next) await this.load(next)
+      }
     })
   }
   async dispose() {

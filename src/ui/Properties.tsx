@@ -1,6 +1,7 @@
 import { SwimlaneProperties } from './SwimlaneProperties'
 import { symbolKinds } from '../core/uml'
 import { UmlNodeProperties } from './UmlProperties'
+import { GridTableProperties, LinkProperties } from './CommonShapeProperties'
 import { type RefObject } from 'react'
 import { NameField, NumberField } from './Fields'
 import {
@@ -29,6 +30,13 @@ import { canAssignContainer, containmentLabel, isNestedContainer } from '../core
 import { compositeSides } from '../core/composite'
 
 type Run = (fn: () => unknown) => void
+const paletteTextLabels: Partial<Record<DiagramNode['kind'], string>> = {
+  textbox: '标题与正文',
+  text: '文本内容',
+  stickyNote: '备注内容',
+  bulletList: '列表项目',
+  hyperlink: '链接文字',
+}
 export function NodeProperties({
   node,
   doc,
@@ -47,8 +55,9 @@ export function NodeProperties({
   const update = (patch: Partial<DiagramNode>) => run(() => engine.updateNode(node.id, patch))
   const position = worldPosition(node, doc.nodes),
     sizeLimit = minimumResizeSize(node, doc.nodes)
-  const hasLabel = !symbolKinds.has(node.kind) || ['decision', 'choice', 'merge'].includes(node.kind)
-  const hasText = hasLabel || !!node.fragment || !!node.lanes
+  const hasLabel = node.kind !== 'gridTable' && (!symbolKinds.has(node.kind) || ['decision', 'choice', 'merge'].includes(node.kind))
+  const hasText = hasLabel || !!node.fragment || !!node.lanes || !!node.tableCells
+  const textLabel = paletteTextLabels[node.kind]
   const containers = tab === 'arrange' ? doc.nodes.filter((n) => canAssignContainer(doc, node, n)) : []
   const containerLabel = containmentLabel(node.kind)
   return (
@@ -64,45 +73,32 @@ export function NodeProperties({
         <>
           {hasLabel && (
             <section className="property-section">
-              <h4>
-                {node.kind === 'textbox'
-                  ? '标题与正文'
-                  : node.kind === 'text'
-                    ? '文本内容'
-                    : node.instance
-                      ? '实例名称'
-                      : '名称'}
-              </h4>
+              <h4>{textLabel ?? (node.instance ? '实例名称' : '名称')}</h4>
               <NameField
                 engine={engine}
                 nameRef={nameRef}
-                label={
-                  node.kind === 'textbox'
-                    ? '标题与正文'
-                    : node.kind === 'text'
-                      ? '文本内容'
-                      : node.instance
-                        ? '实例名称'
-                        : '图形名称'
-                }
+                label={textLabel ?? (node.instance ? '实例名称' : '图形名称')}
                 value={node.label}
                 apply={(label) =>
                   engine.updateNode(node.id, { label: label.replace(/\r\n?/g, '\n') }, '修改名称')
                 }
               />
               {node.kind === 'textbox' && <p className="subtle">首行为标题，Shift + Enter 换行写正文。</p>}
+              {node.kind === 'bulletList' && <p className="subtle">每行一项，Shift + Enter 换行。</p>}
 
               {labelOverflows(node) && (
                 <p className="field-warning">名称超出图形，请增大图形或减小字号。文字已完整保留。</p>
               )}
             </section>
           )}
+          {node.kind === 'hyperlink' && <LinkProperties node={node} engine={engine} />}
+          {node.tableCells && <GridTableProperties node={node} engine={engine} run={run} firstCell={nameRef} />}
           <TypographyFields
             style={node.style}
             engine={engine}
             maxSize={node.lanes ? 24 : undefined}
             defaultColor={
-              ['actor', 'usecase', 'boundary'].includes(node.kind) ? '#252630' : node.style.stroke
+              node.kind === 'hyperlink' ? '#235ca6' : ['actor', 'usecase', 'boundary'].includes(node.kind) ? '#252630' : node.style.stroke
             }
             update={(patch) => update({ style: { ...node.style, ...patch } })}
           />

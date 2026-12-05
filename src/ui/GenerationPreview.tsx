@@ -1,5 +1,5 @@
 import { Minus, Plus, Scan } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CanvasAdapter } from '../canvas/adapter'
 import { EditorEngine } from '../core/editor'
 import type { Candidate } from '../generation/compile'
@@ -16,6 +16,7 @@ export function GenerationPreview({
   onError,
   checkRoutes = false,
   routeFindings,
+  comparisonBase,
   inCard = false,
 }: {
   candidate: Candidate
@@ -24,6 +25,7 @@ export function GenerationPreview({
   onError?: (message: string) => void
   checkRoutes?: boolean
   routeFindings?: RouteFinding[]
+  comparisonBase?: Candidate['document']
   inCard?: boolean
 }) {
   const host = useRef<HTMLDivElement>(null),
@@ -40,11 +42,14 @@ export function GenerationPreview({
   const dfdBalance =
     dfdContext &&
     dfdBalanceMessage(dfdContext.flows, dfdBoundary(candidate.document), dfdContext.parentNumber)
-  useEffect(() => {
+  const initialDocument = comparisonBase ?? candidate.document
+  const comparing = !!comparisonBase
+  const displayedDocument = useRef<Candidate['document']>(null)
+  useLayoutEffect(() => {
     if (!host.current) return
     const canvas = new CanvasAdapter(
       host.current,
-      new EditorEngine(candidate.document),
+      new EditorEngine(initialDocument),
       (message) => {
         setError(message)
         onError?.(message)
@@ -54,14 +59,17 @@ export function GenerationPreview({
       true,
     )
     adapter.current = canvas
+    displayedDocument.current = initialDocument
     canvas.setGrid(false)
-    const fit = () => {
-      if (!host.current) return
+    let fitted = false
+    const resize = () => {
+      if (!host.current?.clientWidth || !host.current.clientHeight) return
       canvas.graph.resize(host.current.clientWidth, host.current.clientHeight)
-      canvas.fit(24)
+      if (!comparing || !fitted) canvas.fit(24)
+      fitted = true
     }
-    const frame = requestAnimationFrame(fit)
-    const observer = new ResizeObserver(fit)
+    const frame = requestAnimationFrame(resize)
+    const observer = new ResizeObserver(resize)
     observer.observe(host.current)
     return () => {
       cancelAnimationFrame(frame)
@@ -69,7 +77,13 @@ export function GenerationPreview({
       canvas.destroy()
       adapter.current = null
     }
-  }, [candidate, onError])
+  }, [initialDocument, comparing, onError])
+  useLayoutEffect(() => {
+    if (comparing && displayedDocument.current !== candidate.document) {
+      adapter.current?.showPreviewDocument(candidate.document)
+      displayedDocument.current = candidate.document
+    }
+  }, [comparing, initialDocument, candidate.document, onError])
   useEffect(() => {
     if (focusIds?.length) adapter.current?.focus(focusIds)
   }, [focusIds])
@@ -150,7 +164,7 @@ export function GenerationPreview({
             `与「${dfdContext.title}」${dfdContext.parentNumber ? `的加工 ${dfdContext.parentNumber}` : ''}的 ${dfdContext.flows.length} 条外部输入和输出一致。`}
         </p>
       )}
-      {!!routeIssues.length && (
+      {routeIssues.length > 0 ? (
         <details className="ai-route-issues">
           <summary>连线待核对 · {routeIssues.length} 项</summary>
           <ul>
@@ -172,6 +186,8 @@ export function GenerationPreview({
             ))}
           </ul>
         </details>
+      ) : (
+        comparing && <div className="ai-route-issues">当前视图没有待核对的连线</div>
       )}
       {inCard ? (
         <div className="generation-preview-paper">

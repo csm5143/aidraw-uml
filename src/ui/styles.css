@@ -261,27 +261,41 @@
   margin-top: 24px;
 }
 .library-section h3 {
-  font-size: 13px;
-  margin: 2px 0 10px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  margin: 0 0 8px;
 }
 .library-cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(245px, 100%), 1fr));
-  gap: 10px;
+  gap: 12px;
 }
 .library-cards article {
-  padding: 13px;
+  min-width: 0;
+  padding: 12px;
   border: 1px solid #e8e2ef;
-  border-radius: 8px;
+  border-radius: 12px;
   background: #fcfbfe;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 8px;
   overflow-wrap: anywhere;
 }
+.library-card-heading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+}
 .library-cards strong {
-  font-size: 15px;
-  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
 }
 .library-cards p {
   font-size: 12px;
@@ -290,20 +304,35 @@
   margin: 0;
 }
 .library-cards small {
+  display: block;
+  margin-top: 4px;
   font-size: 12px;
+  line-height: 16px;
   color: #776a88;
 }
 .library-card-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
+  align-items: center;
   margin-top: auto;
-  padding-top: 7px;
+  padding-top: 4px;
 }
 .library-cards .button {
   font-size: 12px;
   min-height: 32px;
-  padding: 6px 9px;
+  padding: 4px 12px;
+}
+.library-card-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+.library-card-tools > .tool {
+  width: 32px;
+  height: 32px;
+  padding: 0;
 }
 .library-empty {
   display: grid;
@@ -973,11 +1002,11 @@ select:focus {
   border-color: var(--wb-field-focus, #9b8ee5);
   box-shadow: 0 0 0 3px #7864df12;
 }
-button,
-select {
-  transition:
-    background 0.15s,
-    color 0.15s;
+@media (prefers-reduced-motion: no-preference) {
+  button,
+  select {
+    transition: background-color 140ms ease-out, color 140ms ease-out;
+  }
 }
 button:hover:not(:disabled) {
   background-color: #f1effb;
@@ -1231,28 +1260,6 @@ svg {
   font: inherit;
   font-size: 12px;
 }
-.palette-group {
-  border-bottom: 1px solid #ededf3;
-}
-.palette-group-toggle {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  gap: 7px;
-  padding: 8px 5px;
-  border: 0;
-  background: transparent;
-  font-size: 12px;
-  font-weight: 650;
-  text-align: left;
-  color: #3a3847;
-}
-.palette-group-toggle[aria-expanded='false'] svg {
-  transform: rotate(-90deg);
-}
-.palette-group-content {
-  padding: 2px 0 8px;
-}
 .palette-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(34px, 1fr));
@@ -1323,15 +1330,9 @@ svg {
   font-size: 11px;
 }
 .palette-search:has(input:focus-visible),
-.palette-item:focus-visible,
-.palette-group-toggle:focus-visible {
+.palette-item:focus-visible {
   outline: 2px solid #7563d9;
   outline-offset: 2px;
-}
-.palette-relation-label {
-  margin: 9px 4px 1px;
-  font-size: 10px;
-  color: #656877;
 }
 .palette-note {
   margin: 4px 4px 7px;
@@ -1534,7 +1535,7 @@ svg {
 }
 .canvas-paper {
   position: absolute;
-  inset: 0;
+  inset: 4px;
 }
 .canvas-host {
   position: absolute;
@@ -1586,17 +1587,6 @@ svg {
   padding: 2px 5px;
   background: #faf8ff;
 }
-.canvas-bottom {
-  position: absolute;
-  bottom: 19px;
-  left: 21px;
-  right: 21px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  pointer-events: none;
-  gap: 10px;
-}
 .canvas-tip {
   display: flex;
   gap: 9px;
@@ -1618,21 +1608,32 @@ svg {
 }
 .zoom-control {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 2px;
-  background: #fff;
-  border: 1px solid #e7e8f0;
-  box-shadow: 0 3px 8px #282d4210;
-  border-radius: 7px;
-  padding: 3px;
-  pointer-events: auto;
+  margin-inline-end: 6px;
 }
-.zoom-control > span {
+.zoom-percentage {
+  box-sizing: border-box;
+  height: 26px;
+  width: 44px;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
   font-size: 10px;
   color: #858b9b;
-  width: 42px;
   text-align: center;
   font-variant-numeric: tabular-nums;
+}
+.zoom-percentage:read-only {
+  cursor: text;
+  caret-color: transparent;
+}
+.zoom-percentage:hover,
+.zoom-percentage:read-write {
+  background: var(--wb-active, #eeeef0);
 }
 .zoom-control .tool {
   height: 27px;
@@ -1687,13 +1688,6 @@ svg {
 }
 .statusbar button.enabled {
   color: #89809f;
-}
-.statusbar b {
-  background: #fbf1e5;
-  color: #c99c62;
-  font-size: 9px;
-  border-radius: 4px;
-  padding: 0 4px;
 }
 .right-panel {
   width: 258px;
@@ -1962,44 +1956,6 @@ svg {
   font-size: 11px;
   padding: 4px;
 }
-.checks {
-  padding: 14px 20px;
-}
-.checks button {
-  display: flex;
-  gap: 8px;
-  text-align: left;
-  padding: 12px 5px;
-  border-bottom: 1px solid #eeeef4;
-  line-height: 1.8;
-  font-size: 11px;
-  width: 100%;
-  color: #9897a5;
-}
-.checks button > span {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  margin-top: 8px;
-  background: #c8bfdc;
-}
-.checks button > span.warning {
-  background: #d7b282;
-}
-.check-success {
-  text-align: center;
-  padding: 40px 0;
-  color: #94b2a4;
-}
-.check-success h3 {
-  font-size: 12px;
-}
-.check-success p {
-  font-size: 10px;
-  color: #a1a9b0;
-  line-height: 1.8;
-}
 .phase-pill {
   display: inline-block;
   background: #f5f2fc;
@@ -2013,7 +1969,7 @@ svg {
 .empty-state {
   position: absolute;
   left: 50%;
-  top: 46%;
+  top: 50%;
   transform: translate(-50%, -50%);
   text-align: center;
   color: #c0b6d7;
@@ -2068,51 +2024,6 @@ svg {
 }
 .modal-backdrop.export-backdrop {
   padding: clamp(10px, 3vw, 32px);
-  background: var(--wb-scrim, #14141855);
-  backdrop-filter: blur(5px);
-}
-@media (prefers-reduced-motion: no-preference) {
-  .export-backdrop {
-    animation: export-scrim-in 210ms ease-out both;
-  }
-  .export-dialog {
-    animation: export-sheet-in 265ms cubic-bezier(0.2, 0.75, 0.3, 1) both;
-  }
-  .export-backdrop[data-closing] {
-    animation: export-scrim-out 150ms ease-in both;
-  }
-  .export-backdrop[data-closing] .export-dialog {
-    animation: export-sheet-out 180ms cubic-bezier(0.4, 0, 1, 1) both;
-  }
-  @keyframes export-scrim-in {
-    from {
-      opacity: 0;
-    }
-    to {
-      opacity: 1;
-    }
-  }
-  @keyframes export-scrim-out {
-    to {
-      opacity: 0;
-    }
-  }
-  @keyframes export-sheet-in {
-    from {
-      opacity: 0;
-      transform: translateY(9px) scale(0.985);
-    }
-    to {
-      opacity: 1;
-      transform: none;
-    }
-  }
-  @keyframes export-sheet-out {
-    to {
-      opacity: 0;
-      transform: translateY(5px) scale(0.99);
-    }
-  }
 }
 .modal {
   background: white;
@@ -2495,16 +2406,8 @@ svg {
     left: 15px;
     top: 15px;
   }
-  .canvas-bottom {
-    left: 12px;
-    right: 12px;
-    bottom: 14px;
-  }
   .canvas-tip {
     display: none;
-  }
-  .zoom-control {
-    margin-left: auto;
   }
   .statusbar {
     padding: 0 12px;

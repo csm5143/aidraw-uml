@@ -69,11 +69,12 @@ export function edgeAnnotations(
       }
       return [
         ...(edge[`${end}Role`]
-          ? [{ text: edge[`${end}Role`]!, distance: position(edge[`${end}Role`]!), offset: -endGap, width: 90 }]
+          ? [{ field: `${end}Role` as const, text: edge[`${end}Role`]!, distance: position(edge[`${end}Role`]!), offset: -endGap, width: 90 }]
           : []),
         ...(edge[`${end}Multiplicity`]
           ? [
               {
+                field: `${end}Multiplicity` as const,
                 text: edge[`${end}Multiplicity`]!,
                 distance: position(edge[`${end}Multiplicity`]!),
                 offset: endGap,

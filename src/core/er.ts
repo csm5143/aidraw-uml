@@ -3,6 +3,26 @@ import type { Diagram, DiagramEdge, Issue, NodeKind, RelationKind } from './mode
 
 export const erKinds = ['erEntity', 'erAttribute', 'erRelationship', 'erTable'] as const
 export const erRelations = ['erAttributeLink', 'erParticipation', 'erForeignKey'] as const
+export function isErRelation(kind: unknown): kind is (typeof erRelations)[number] {
+  return erRelations.some((relation) => relation === kind)
+}
+
+export function inferErRelation(source?: NodeKind, target?: NodeKind, self = false) {
+  if (source && target) return erRelations.find((kind) => canConnectEr(source, target, kind, self))
+}
+
+export function erCardinalityKey(value: string, kind: RelationKind) {
+  const key = value.toUpperCase().replace(/\.\.[MN]$/, '..*')
+  return kind === 'erForeignKey' && /^[MN]$/.test(key) ? '*' : key
+}
+
+export function parseErCardinality(text: string, kind: RelationKind) {
+  const value = text.normalize('NFKC').trim()
+  if (!value) return undefined
+  const allowed: readonly string[] = kind === 'erForeignKey' ? erCardinalities : chenCardinalities
+  if (!allowed.includes(erCardinalityKey(value, kind))) throw Error('可填写 1、n、m、0..1、0..* 或 1..* 等基数')
+  return value
+}
 export const erKeys = ['none', 'pk', 'fk', 'pk-fk'] as const
 export const erKeySchema = z.enum(erKeys)
 export const erKeyNames = { none: '', pk: 'PK', fk: 'FK', 'pk-fk': 'PK/FK' } as const
@@ -86,7 +106,7 @@ export function validateErDocument(doc: Diagram) {
       const value = edge[`${end}Multiplicity`]
       const node = end === 'source' ? source : target
       const allowed: readonly string[] = edge.kind === 'erParticipation' ? chenCardinalities : erCardinalities
-      if (value && (!hasErCardinality(edge, node.kind) || !allowed.includes(value)))
+      if (value && (!hasErCardinality(edge, node.kind) || !allowed.includes(erCardinalityKey(value, edge.kind))))
         throw Error(`E-R 基数只能填写在实体或数据表端，当前关系可使用 ${allowed.join('、')}。`)
     }
   }
@@ -151,7 +171,8 @@ const cardinalityMarkers: Record<(typeof erCardinalities)[number], ErMarker> = {
   '*': 'er-many',
 }
 export function erCrowMarker(value?: string) {
-  return value && Object.hasOwn(cardinalityMarkers, value)
-    ? cardinalityMarkers[value as keyof typeof cardinalityMarkers]
+  const key = value && erCardinalityKey(value, 'erForeignKey')
+  return key && Object.hasOwn(cardinalityMarkers, key)
+    ? cardinalityMarkers[key as keyof typeof cardinalityMarkers]
     : undefined
 }

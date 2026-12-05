@@ -7,8 +7,13 @@ import { readExisting } from './existing-draft'
 import { applyExisting, reconcile } from './reconcile'
 import { compileAiDraft, validateAiDraft } from './ai-draft'
 import { extractSpec } from './extract'
+import { compareToOtherPaths } from './ai-route-checks'
 import { crossesNode } from '../core/checks'
+import { isBoundaryAttachment, pathPoints } from '../core/geometry'
+import { inspectRouteCaptions } from '../core/orthogonal-layout'
 import { edgeCaption, relationVisual } from '../core/uml'
+import { worldPosition } from '../core/model'
+import { renderSvg } from '../export/export'
 import { findDraftOmissions } from './ai-draft-coverage'
 import { activitySamples } from './activity-samples'
 import { classSample } from './class-sample'
@@ -78,6 +83,72 @@ describe('AI use-case layout', () => {
     }
     expect(document.edges.some((edge) => crossesNode(document, edge))).toBe(false)
     expect(warnings).not.toContainEqual(expect.stringContaining('归入系统边界'))
+  })
+
+  it.each([false, true])('routes dependencies around intermediate use cases (frame: %s)', (systemBoundary) => {
+    const usecases = [
+      { id: 'pick', name: '共同选菜' },
+      { id: 'recipe', name: '使用成员共享菜谱' },
+      { id: 'progress', name: '查看食材清单并更新备菜进度' },
+      { id: 'check', name: '核验选菜权限' },
+      { id: 'replace', name: '按需替换菜品' },
+    ]
+    const dependencies = [
+      { kind: 'include', source: 'pick', target: 'check' },
+      { kind: 'extend', source: 'replace', target: 'pick' },
+    ]
+    const { document } = compileAiDraft(
+      'usecase',
+      {
+        ...spec,
+        systemBoundary,
+        actors: [{ id: 'member', name: '协作成员' }],
+        usecases,
+        relations: [
+          ...usecases.map(({ id }) => ({ kind: 'association', source: 'member', target: id })),
+          ...dependencies,
+        ],
+      },
+      { repairLayout: true },
+    )
+    const paths = new Map(
+      document.edges.map((edge) => [
+        edge.id,
+        pathPoints(document, edge.source, edge.target, edge.sourceAnchor, edge.targetAnchor, edge.vertices),
+      ]),
+    )
+    const frame = document.nodes.find((node) => node.kind === 'boundary')
+    const node = (id: string) => {
+      const name = usecases.find((row) => row.id === id)!.name
+      return document.nodes.find((item) => item.label === name)!
+    }
+    const captions = inspectRouteCaptions(document, paths)
+    const { svg, layout } = renderSvg(document, {}, { collectLayout: true })
+    for (const { kind, source, target } of dependencies) {
+      const from = node(source)
+      const to = node(target)
+      const edge = document.edges.find((item) => item.kind === kind)!
+      const points = paths.get(edge.id)!
+      expect(edge).toMatchObject({ source: from.id, target: to.id })
+      expect(crossesNode(document, edge)).toBe(false)
+      expect(captions).not.toContain(edge.id)
+      expect(isBoundaryAttachment(from, edge.sourceAnchor) && isBoundaryAttachment(to, edge.targetAnchor)).toBe(true)
+      const compare = compareToOtherPaths([...paths].filter(([id]) => id !== edge.id).map(([, path]) => path))
+      expect(compare(points).overlap).toBe(0)
+      expect(layout?.routes.find((item) => item.cell === edge.id)?.markers).toEqual([{ at: 'end', size: 8 }])
+      if (frame) {
+        const origin = worldPosition(frame, document.nodes)
+        for (const point of points) {
+          expect(point.x).toBeGreaterThan(origin.x)
+          expect(point.x).toBeLessThan(origin.x + frame.width)
+          expect(point.y).toBeGreaterThan(origin.y + 40)
+          expect(point.y).toBeLessThan(origin.y + frame.height)
+        }
+      }
+    }
+    expect(svg).toContain('«include»')
+    expect(svg).toContain('«extend»')
+    expect(svg.match(/stroke-dasharray="5 4" marker-end="url\(#arrow\)"/g)).toHaveLength(2)
   })
 
   it('round-trips a frameless drawing through structure editing and honors an explicit frame', () => {

@@ -11,6 +11,7 @@ import { endpointShapes, lineDash } from '../core/stroke'
 import { actorGeometry } from '../core/contours'
 import { isNestedContainer } from '../core/containment'
 import { erCrowMarker, erCrowMarkers } from '../core/er'
+import { webLink } from '../core/common-content'
 
 const escapeXml = (value: string) =>
   value.replace(
@@ -139,7 +140,10 @@ export function renderSvg(
     if (!['actor', 'usecase', 'boundary'].includes(node.kind)) {
       const parts = nodeParts(node, doc.nodes.some((child) => child.parentId === node.id), partPorts.has(node.parentId ?? ''))
       if (layout) collectNodeText(layout, node, parts, x, y)
-      return `<g data-node-id="${escapeXml(node.id)}" transform="translate(${x} ${y})">${partsSvg(parts)}</g>`
+      const drawing = partsSvg(parts)
+      const href = node.kind === 'hyperlink' && node.href ? webLink(node.href) : undefined
+      const content = href ? `<a href="${escapeXml(href)}" target="_blank" rel="noopener noreferrer">${drawing}</a>` : drawing
+      return `<g data-node-id="${escapeXml(node.id)}" transform="translate(${x} ${y})">${content}</g>`
     }
     const labelW = node.kind === 'actor' ? w + 35 : w - 20
     const labelH = wrapLabel(node.label, labelW, node.style.fontSize).length * node.style.fontSize * 1.35
@@ -286,7 +290,7 @@ export function renderSvg(
   const boundaryCount = doc.nodes.filter(
     (n) =>
       isNestedContainer(n.kind) ||
-      ['boundary', 'swimlaneGroup', 'groupFrame', 'fragment', 'lifeline'].includes(n.kind),
+      ['boundary', 'swimlaneGroup', 'fragment', 'lifeline'].includes(n.kind),
   ).length
   const width = Math.ceil(right - left),
     height = Math.ceil(bottom - top)

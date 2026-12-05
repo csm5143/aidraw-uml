@@ -1,4 +1,5 @@
-import { commonShapes, commonShapeKinds, isCommonShape, type CommonShape } from './common-shapes'
+import { commonShapes, commonShapeKinds, isCommonAnnotation, isCommonShape, isGroupingFrame, type CommonShape } from './common-shapes'
+import { tableLimits, webLink } from './common-content'
 import { validateSwimlanes, isContainer } from './swimlanes'
 import { validateUmlDocument, diagramDefinitions, symbolKinds } from './uml'
 import { z } from 'zod'
@@ -46,6 +47,7 @@ export const nodeKindSchema = z.enum([
   'architectureLayer',
   'architectureBox',
   'action',
+  'activityObject',
   'initial',
   'activityFinal',
   'flowFinal',
@@ -87,6 +89,7 @@ export const relationSchema = z.enum([
   'aggregation',
   'composition',
   'controlFlow',
+  'objectFlow',
   'transition',
   'sync',
   'async',
@@ -150,6 +153,11 @@ const behavior = z.object({ entry: text, do: text, exit: text }).strict()
 const activation = z
   .object({ id, start: z.number().min(60).max(11000), end: z.number().min(80).max(11980) })
   .strict()
+const tableCells = z
+  .array(z.array(z.string().max(tableLimits.cellLength).regex(/^[^\r\n]*$/u)).min(1).max(tableLimits.columns))
+  .min(1)
+  .max(tableLimits.rows)
+  .refine((rows) => rows.every((row) => row.length === rows[0]?.length))
 export const nodeSchema = z
   .object({
     id,
@@ -179,6 +187,8 @@ export const nodeSchema = z
     port: compositePortSchema.optional(),
     stereotype: profileStereotypeSchema.optional(),
     erColumns: z.array(erColumnSchema).max(40).optional(),
+    tableCells: tableCells.optional(),
+    href: z.string().max(2048).refine((value) => !!webLink(value)).optional(),
     erKey: erKeySchema.optional(),
     erModule: z.string().trim().max(80).regex(/^[^\r\n]*$/u).optional(),
     dfdNumber: z.string().trim().max(16).refine((number) => !number || dfdNumberPattern.test(number)).optional(),
@@ -236,7 +246,7 @@ export const edgeSchema = z
   .object({
     id,
     kind: relationSchema,
-    pendingRelation: relationSchema.exclude(['freeLine']).optional(),
+    pendingRelation: z.union([relationSchema.exclude(['freeLine']), z.literal('erAuto')]).optional(),
     messages: z.array(communicationMessageSchema).max(24).optional(),
     label: text.optional(),
     sourceRole: z.string().max(100).optional(),
@@ -322,6 +332,8 @@ export type DiagramEdge = z.infer<typeof edgeSchema>
 export type NodeKind = DiagramNode['kind']
 export type RelationKind = DiagramEdge['kind']
 export type UmlRelationKind = Exclude<RelationKind, 'freeLine'>
+export type RelationTool = RelationKind | 'erAuto'
+export const relationToolName = (kind: RelationTool) => kind === 'erAuto' ? 'E-R 连线' : relationNames[kind]
 export type Anchor = DiagramEdge['sourceAnchor']
 export type DiagramType = Diagram['diagramType']
 export type UmlDiagramType = Exclude<DiagramType, 'free'>
@@ -375,6 +387,7 @@ export const relationNames: Record<RelationKind, string> = {
   aggregation: '聚合',
   composition: '组合',
   controlFlow: '控制流',
+  objectFlow: '对象流',
   transition: '转移',
   sync: '同步消息',
   async: '异步消息',
@@ -413,6 +426,7 @@ export const nodeNames: Record<NodeKind, string> = {
   architectureLayer: '架构层',
   architectureBox: '架构单元',
   action: '动作',
+  activityObject: '对象节点',
   initial: '初始',
   activityFinal: '活动终止',
   flowFinal: '流终止',
@@ -435,7 +449,27 @@ export const nodeNames: Record<NodeKind, string> = {
     string
   >),
 }
-export function makeNode(kind: NodeKind, position: Point, dfdNotation: DfdNotation = defaultDfdNotation): DiagramNode {
+const paletteLabels: Partial<Record<CommonShape, string>> = {
+  cloud: '外部服务',
+  callout: '补充说明',
+  titledFrame: '分组标题',
+  step: '阶段',
+  stickyNote: '双击编辑备注',
+  hyperlink: '链接',
+  bulletList: '项目一\n项目二\n项目三',
+  gridTable: '',
+}
+export type NodePreset = {
+  label?: string
+  abstract?: boolean
+  operator?: NonNullable<DiagramNode['fragment']>['operator']
+}
+export function makeNode(
+  kind: NodeKind,
+  position: Point,
+  dfdNotation: DfdNotation = defaultDfdNotation,
+  preset?: NodePreset,
+): DiagramNode {
   const sizes: Partial<Record<NodeKind, number[]>> = {
     actor: [70, 100],
     usecase: [142, 62],
@@ -468,6 +502,7 @@ export function makeNode(kind: NodeKind, position: Point, dfdNotation: DfdNotati
     architectureLayer: [720, 126],
     architectureBox: [210, 80],
     action: [160, 64],
+    activityObject: [158, 64],
     initial: [32, 32],
     activityFinal: [36, 36],
     flowFinal: [36, 36],
@@ -504,7 +539,7 @@ export function makeNode(kind: NodeKind, position: Point, dfdNotation: DfdNotati
     id: newId(),
     kind,
     label:
-      kind === 'text'
+      preset?.label ?? (isCommonShape(kind) ? paletteLabels[kind] : undefined) ?? (kind === 'text'
         ? '双击编辑文本'
         : kind === 'textbox'
           ? '标题\n双击编辑正文'
@@ -518,14 +553,15 @@ export function makeNode(kind: NodeKind, position: Point, dfdNotation: DfdNotati
                   ? ''
                   : kind === 'profileMetaclass'
                     ? 'Class'
-                    : `新${nodeNames[kind]}`,
+                    : `新${nodeNames[kind]}`),
     ...position,
     width,
     height,
     locked: false,
-    style: defaultStyle(),
+    style: kind === 'stickyNote' ? { ...defaultStyle(), fill: '#fff3bf', stroke: '#6d5726' } : defaultStyle(),
+    ...(kind === 'gridTable' ? { tableCells: [['项目', '内容', '备注'], ['', '', ''], ['', '', '']] } : {}),
     ...(['class', 'interface'].includes(kind)
-      ? { classifier: { attributes: [], operations: [], abstract: false } }
+      ? { classifier: { attributes: [], operations: [], abstract: preset?.abstract ?? false } }
       : {}),
     ...(kind === 'objectInstance' ? { instance: { className: '', slots: [] } } : {}),
     ...(kind === 'compositePort' ? { port: { side: 'left' as const, offset: 0.5 } } : {}),
@@ -539,7 +575,7 @@ export function makeNode(kind: NodeKind, position: Point, dfdNotation: DfdNotati
     ...(kind === 'state' ? { behavior: { entry: '', do: '', exit: '' } } : {}),
     ...(kind === 'lifeline' ? { activations: [] } : {}),
     ...(kind === 'fragment'
-      ? { fragment: { operator: 'alt' as const, guard: '条件', elseGuard: 'else', divider: 120 } }
+      ? { fragment: { operator: preset?.operator ?? 'alt', guard: '条件', elseGuard: 'else', divider: 120 } }
       : {}),
   }
 }
@@ -681,7 +717,7 @@ export function inspectDiagram(doc: Diagram): Issue[] {
       node.instance?.className ?? '',
       node.label.trim(),
     ])
-    if (node.kind !== 'boundary' && node.label.trim() && names.has(name))
+    if (!isCommonAnnotation(node.kind) && node.kind !== 'boundary' && node.label.trim() && names.has(name))
       issues.push({
         id: node.id,
         severity: 'warning',
@@ -700,7 +736,8 @@ export function inspectDiagram(doc: Diagram): Issue[] {
       node.kind === 'text' ||
       node.kind === 'textbox' ||
       node.kind === 'umlNote' ||
-      node.kind === 'groupFrame'
+      isGroupingFrame(node.kind) ||
+      isCommonAnnotation(node.kind)
     )
       continue
     if (!node.label.trim() && !node.instance?.className && !symbolKinds.has(node.kind))
@@ -719,7 +756,7 @@ export function inspectDiagram(doc: Diagram): Issue[] {
       issues.push({
         id: edge.id,
         severity: 'warning',
-        message: `${relationNames[edge.pendingRelation]}关系尚未接好两端`,
+        message: `${relationToolName(edge.pendingRelation)}尚未接好两端`,
       })
     }
     if (edge.kind === 'transition' || edge.kind === 'freeLine' || edge.messageY !== undefined) continue

@@ -1,5 +1,6 @@
 import type { Diagram, DiagramNode, NodeKind, Point } from './model'
 import { absolutePosition } from './positions'
+import { isGroupingFrame } from './common-shapes'
 import {
   canDeployInside,
   DEPLOY_DEPTH,
@@ -39,7 +40,7 @@ export const isNestedContainer = (kind: NodeKind) =>
   isCompositeOwner(kind) ||
   kind === 'package' ||
   kind === 'profileFrame' ||
-  kind === 'groupFrame' ||
+  isGroupingFrame(kind) ||
   kind === 'architectureLayer' ||
   isDeploymentTarget(kind)
 export const canContain = (child: NodeKind, parent: NodeKind) =>
@@ -47,7 +48,7 @@ export const canContain = (child: NodeKind, parent: NodeKind) =>
   (child === 'compositePort' && isCompositeOwner(parent)) ||
   (child === 'package' && parent === 'package') ||
   (child === 'profileStereotype' && parent === 'profileFrame') ||
-  (parent === 'groupFrame' && isComponentMember(child)) ||
+  (isGroupingFrame(parent) && isComponentMember(child)) ||
   (child === 'architectureBox' && parent === 'architectureLayer') ||
   canDeployInside(child, parent)
 
@@ -55,7 +56,7 @@ export const containerInsets = (parent: DiagramNode) => {
   if (parent.kind === 'architectureLayer') return ARCHITECTURE_LAYER_INSETS
   if (parent.kind === 'compositeFrame') return { left: 52, right: 52, top: 60, bottom: 48 }
   if (parent.kind === 'compositePart') return { left: 0, right: 0, top: 0, bottom: 0 }
-  if (parent.kind === 'groupFrame') return { left: 20, right: 20, top: 40, bottom: 20 }
+  if (isGroupingFrame(parent.kind)) return { left: 20, right: 20, top: 40, bottom: 20 }
   if (parent.kind === 'package' || parent.kind === 'profileFrame')
     return {
       left: PACKAGE_INSET,
@@ -207,7 +208,7 @@ export function assignContainer(doc: Diagram, id: string, parentId?: string) {
       throw Error(
         parent.kind === 'package'
           ? '包内空间不足，请先放大父包。'
-          : parent.kind === 'groupFrame'
+          : isGroupingFrame(parent.kind)
             ? '分组内空间不足，请先放大分组框。'
             : parent.kind === 'compositeFrame'
               ? '外框空间不足，请先放大外框。'

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { createModelSettings, modelEndpoint } from '../../server/model-settings'
 import { shouldSendChat } from './preferences'
+import { modelProviders, providerForAddress } from '../ui/model-providers'
 
 it('probes without writing and atomically replaces only the saved model settings', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'aidraw-model-settings-'))
@@ -45,6 +46,53 @@ it('probes without writing and atomically replaces only the saved model settings
     await rm(file, { force: true })
     await rmdir(dir)
   }
+})
+
+it('only persists the exact credentials that passed the combined connection test', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'aidraw-verified-model-'))
+  const env = { baseUrl: 'https://saved.example/v1', model: 'previous', apiKey: 'original-key' }
+  const next = { baseUrl: 'https://new.example/v1', model: 'next', apiKey: 'new-key' }
+  const probe = vi.fn()
+  const settings = createModelSettings(join(dir, 'config.local'), env, probe)
+  const signal = new AbortController().signal
+  try {
+    await expect(settings.handle({ action: 'testAndSave', ...next, apiKey: '' }, signal)).rejects.toThrow(
+      '密钥',
+    )
+    expect(probe).not.toHaveBeenCalled()
+    probe.mockRejectedValueOnce(Error('invalid key'))
+    await expect(settings.handle({ action: 'testAndSave', ...next }, signal)).rejects.toThrow('invalid key')
+    expect(await settings.current()).toEqual(env)
+    const cancel = new AbortController()
+    probe.mockImplementationOnce(() => cancel.abort())
+    await expect(settings.handle({ action: 'testAndSave', ...next }, cancel.signal)).rejects.toThrow()
+    expect(await settings.current()).toEqual(env)
+    const saved = await settings.handle({ action: 'testAndSave', ...next }, signal)
+    expect(probe).toHaveBeenLastCalledWith(next, signal)
+    expect(saved).not.toHaveProperty('apiKey')
+    expect(await settings.current()).toEqual(next)
+    await settings.handle(
+      { action: 'testAndSave', ...next, baseUrl: next.baseUrl + '/chat/completions', apiKey: '' },
+      signal,
+    )
+    expect(probe).toHaveBeenLastCalledWith(next, signal)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('matches known provider endpoints while keeping gateways and custom paths separate', () => {
+  for (const provider of modelProviders) {
+    const endpoint = modelEndpoint({
+      baseUrl: provider.baseUrl,
+      model: provider.models[0].id,
+      apiKey: 'dummy',
+    })
+    expect(providerForAddress(endpoint.href)).toBe(provider)
+  }
+  expect(providerForAddress('https://api.deepseek.com/v1/')?.id).toBe('deepseek')
+  expect(providerForAddress('https://api.openai.com.other.test/v1')).toBeUndefined()
+  expect(providerForAddress('https://api.openai.com/custom')).toBeUndefined()
 })
 
 it('builds a completion endpoint from either the service base or complete endpoint', () => {

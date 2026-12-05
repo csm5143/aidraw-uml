@@ -39,9 +39,15 @@ flowchart LR
     Review -.->|Refine in the same chat| Draft
 ```
 
-Open **设置 → 模型** (Settings → Model) and enter a Chat Completions-compatible API URL, model ID, and API key. You can drop PDF, DOCX, or Markdown files into the chat. Image references require a model that accepts image input.
+Open **设置 → 模型** (Settings → Model), select a provider, enter your API key, and click **测试并保存** (Test and save). Each preset fills in the endpoint and default model. Use **自定义接口** (Custom endpoint) to enter a Chat Completions-compatible URL and model ID. You can drop PDF, DOCX, or Markdown files into the chat. Image references require a model that accepts image input.
 
 To reconnect a line, select it on the canvas and describe the new source or target. To draft a set from the same material, start with `请生成一整套 UML 图` (generate a complete UML diagram set), then list the required diagram types and what each should cover. Review the previews and save them as a group.
+
+### v0.24.0-alpha.2 workbench update
+
+- Preview shape libraries in the left sidebar, select the ones you need, and keep that selection between sessions. Double-click a shape to edit its text or either end of an E-R connector to enter a cardinality.
+- Double-click the zoom percentage in the top toolbar to enter an exact value. The folder icon in the bottom bar switches drawings, and each drawing tab has its own menu.
+- Drag or resize the floating AI chat. The drawing library, settings, export preview, and menus use short transitions and respect the system’s reduced-motion preference. Compare optimized routes with the original at the same pan and zoom.
 
 ### v0.24.0-alpha.1 preview
 

@@ -7,6 +7,13 @@ import { measureAiRoutes } from './ai-route-checks'
 
 export type CrossDiagramRequest = NonNullable<AiChatRequest['crossDiagram']>
 
+export function inspectAiPreview(document: Diagram, base?: Diagram) {
+  const warnings = (doc: Diagram) => inspectDrawing(doc).filter(({ severity }) => severity === 'warning')
+  const key = ({ code, id, message }: ReturnType<typeof warnings>[number]) => JSON.stringify([code, id, message])
+  const previous = new Set(base ? warnings(base).map(key) : [])
+  return warnings(document).filter((issue) => !previous.has(key(issue)))
+}
+
 export function inspectDelivery(document: Diagram) {
   const problems = inspectDrawing(document).map((issue) => ({
     title: issue.message,
@@ -196,6 +203,16 @@ export function compileCrossDiagramReview(
 }
 
 export type CrossDiagramRow = ReturnType<typeof compileCrossDiagramReview>[number]
+
+export function automaticDeliveryFindings(rows: CrossDiagramRow[], sources: string[]) {
+  return rows.filter(({ status }) => status !== 'keep').map((row): CrossDiagramRow => {
+    const quote = row.evidence?.replace(/^[「“"]|[」”"]$/gu, '').trim()
+    const sourced = !!quote && sources.some((source) => source.includes(quote))
+    if (row.status === 'change' && !sourced)
+      return { ...row, status: 'review', evidence: undefined, candidate: undefined, problems: undefined }
+    return { ...row, evidence: sourced ? row.evidence : undefined, problems: undefined }
+  })
+}
 
 export function crossDiagramSummary(row: CrossDiagramRow) {
   return row.status === 'change' ? '待应用' : row.status === 'keep' ? '无需改动' : '待核对'

@@ -16,6 +16,8 @@ import {
 import type { Candidate } from '../generation/compile'
 import { CreatedDocumentError } from '../workspace/session'
 import { GenerationPreview } from './GenerationPreview'
+import { useAddedRow, useViewChange } from './change-feedback'
+import { useDialogExit } from './useDialogExit'
 import { ActivityPastePanel } from './ActivityPastePanel'
 
 function fieldName(field: string, originalLine?: number) {
@@ -62,6 +64,9 @@ export function ActivityDraftDialog({
   const previewHeading = useRef<HTMLHeadingElement>(null)
   const editScroll = useRef(0)
   const bodyMode = createdId ? 'created' : candidate ? 'preview' : pasteOpen ? 'paste' : 'edit'
+  const { closing, dismiss } = useDialogExit(root)
+  const markAdded = useAddedRow(root)
+  useViewChange(root, bodyMode, '.activity-created, .generation-review, .generation-form')
   const first = () => root.current?.querySelector<HTMLElement>('#activity-title')
   useEffect(() => {
     const prior = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -98,7 +103,7 @@ export function ActivityDraftDialog({
     return false
   }
   const close = () => {
-    if (!saving.current && finishComposition('请先完成输入法组词，再关闭窗口。')) onClose()
+    if (!saving.current && finishComposition('请先完成输入法组词，再关闭窗口。')) dismiss(onClose)
   }
   const returnFromPaste = () => {
     if (!finishComposition('请先完成输入法组词，再返回表单。')) return
@@ -164,6 +169,7 @@ export function ActivityDraftDialog({
     try {
       if (createdId) await onOpenCreated(createdId)
       else if (candidate) await onCreate(candidate)
+      dismiss(onClose)
     } catch (e) {
       if (e instanceof CreatedDocumentError) onChange({ ...form, createdId: e.createdId })
       else setError(e instanceof Error ? e.message : '暂时无法保存，请重试。')
@@ -222,9 +228,11 @@ export function ActivityDraftDialog({
   const lanes = draft.mode === 'lanes'
 
   return (
-    <div className="modal-backdrop generation-backdrop">
+    <div className="modal-backdrop generation-backdrop" data-dialog-scrim={closing ? 'closing' : 'open'}>
       <div
         className="generation-dialog activity-dialog"
+        data-dialog-phase={closing ? 'closing' : 'open'}
+        inert={closing}
         role="dialog"
         aria-modal="true"
         aria-labelledby="activity-dialog-title"
@@ -403,6 +411,7 @@ export function ActivityDraftDialog({
                     data-field="roles"
                     disabled={draft.roles.length >= ACTIVITY_LIMITS.roles}
                     onClick={() => {
+                      markAdded('.activity-role:last-child')
                       change({ ...draft, roles: [...draft.roles, { id: newId(), name: '' }] })
                       placeFocus(`roles.${draft.roles.length}.name`)
                     }}
@@ -622,6 +631,7 @@ export function ActivityDraftDialog({
                 data-field="steps"
                 disabled={draft.steps.length >= ACTIVITY_LIMITS.steps}
                 onClick={() => {
+                  markAdded('.activity-step:last-child')
                   change({
                     ...draft,
                     steps: [...draft.steps, { id: newId(), kind: 'action', label: '', next: NEXT }],

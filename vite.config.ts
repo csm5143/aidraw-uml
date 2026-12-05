@@ -7,7 +7,9 @@ export default defineConfig(({ mode }) => ({
   plugins: [react(), diagramAiApi(loadEnv(mode, '.', 'AIDRAW_AI_'))],
   server: {
     fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/.*.local'] },
+    watch: { ignored: ['**/work', '**/work/**'] },
   },
+  optimizeDeps: { entries: ['index.html', 'tests/**/*.html'] },
   build: {
     rollupOptions: {
       output: {

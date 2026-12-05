@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { campusSample, bankSample } from '../core/samples'
 import { aiChatRequestSchema, crossDiagramIntent, type CrossDiagramAnswer } from './ai-chat'
-import { collectionRuleChange, compileCrossDiagramReview, inspectDelivery } from './ai-cross-review'
+import {
+  automaticDeliveryFindings,
+  collectionRuleChange,
+  compileCrossDiagramReview,
+  inspectAiPreview,
+  inspectDelivery,
+} from './ai-cross-review'
 import { emptyDiagram, makeEdge, makeNode, type Diagram } from '../core/model'
 import { crossesNode } from '../core/checks'
 import { compileState } from './state-compile'
@@ -105,8 +111,27 @@ describe('cross-diagram review', () => {
     expect(rows[0]).toMatchObject({ status: 'review', reason: expect.stringContaining('未通过校验') })
     expect(rows[1]).toMatchObject({ status: 'change', cells: [node.id], evidence: '审批资料不全应退回' })
     expect(rows[1].candidate?.document.nodes.find(({ id }) => id === node.id)?.label).toBe('退回借用人')
+    const automatic = automaticDeliveryFindings(rows, ['审批资料不全应退回，由申请人补齐。'])
+    expect(automatic).toHaveLength(2)
+    expect(automatic[1].candidate).toBe(rows[1].candidate)
+    expect(automaticDeliveryFindings(rows, ['资料不全应提示管理员。'])[1]).toMatchObject({
+      status: 'review',
+      candidate: undefined,
+      evidence: undefined,
+    })
     expect(collectionRuleChange('把审批超时改成自动退回')).toBe(true)
     expect(collectionRuleChange('把这根线改成虚线')).toBe(false)
+  })
+
+  it('reports new warnings in a preview and omits existing issues outside the edit', () => {
+    const base = campusSample()
+    const isolated = makeNode('usecase', { x: 0, y: 0 })
+    base.nodes.push({ ...isolated, label: '已有未连接用例' })
+    const newNode = { ...makeNode('usecase', { x: 0, y: 100 }), label: '本次新增未连接用例' }
+    const document = { ...base, nodes: [...base.nodes, newNode] }
+    const findings = inspectAiPreview(document, base)
+    expect(findings.map(({ id }) => id)).toContain(newNode.id)
+    expect(findings.map(({ id }) => id)).not.toContain(isolated.id)
   })
 
   it('distinguishes guarded branches and checks the visible ellipse contour', () => {

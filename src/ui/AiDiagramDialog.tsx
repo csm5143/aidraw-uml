@@ -17,6 +17,7 @@ import {
   FileText,
   History,
   LoaderCircle,
+  MoveDiagonal2,
   PanelRight,
   PanelTopClose,
   PanelTopOpen,
@@ -39,9 +40,11 @@ import {
   type AiChatRequest,
 } from '../generation/ai-chat'
 import {
+  automaticDeliveryFindings,
   compileCrossDiagramReview,
   collectionRuleChange,
   describeCrossDiagramReview,
+  inspectAiPreview,
   inspectDelivery,
   type CrossDiagramRow,
 } from '../generation/ai-cross-review'
@@ -95,6 +98,7 @@ import { aiAttachmentAccept, readAiAttachment } from './ai-attachments'
 import { GenerationPreview } from './GenerationPreview'
 import { CrossDiagramReview } from './CrossDiagramReview'
 import { AiConversationHistory } from './AiConversationHistory'
+import { revealChange, useViewChange } from './change-feedback'
 import { shouldSendChat, type SendShortcut } from '../persistence/preferences'
 import {
   awaitsCollectionReply,
@@ -111,6 +115,18 @@ import { DiagramSplit } from './DiagramSplit'
 import { AiRulesPanel, type RuleRow } from './AiRulesPanel'
 
 const noSubscription = () => () => {}
+const floatingInset = 8
+const floatingMinWidth = 340
+const floatingMinHeight = 380
+type FloatingBounds = { x: number; y: number; width: number; height: number }
+const automaticDeliveryPrompt =
+  '对照提供的原始材料核对整套图，只报告有实质影响的遗漏、冲突或不一致。修改建议必须在 evidence 中逐字引用一段材料，保留原有布局和无关业务。没有明确问题的图标记 keep。'
+type AutomaticDelivery = {
+  chatId: string
+  batch: AiCollectionBatch
+  message?: string
+  rows?: CrossDiagramRow[]
+}
 const noSnapshot = () => undefined
 const hasFiles = (transfer: DataTransfer) => transfer.types.includes('Files') || transfer.files.length > 0
 const collectionMessage = (error: unknown) =>
@@ -278,6 +294,8 @@ export function AiDiagramDialog({
   ])].slice(-12)
   const withRetiredRules = retiredRules.length ? { retiredRules: retiredRules.slice(-32) } : {}
   const [runningCollection, setRunningCollection] = useState<number>()
+  const automaticDelivery = useRef<AbortController>(null)
+  const [deliveryResult, setDeliveryResult] = useState<AutomaticDelivery>()
   const [supplementTarget, setSupplementTarget] = useState<{ batchId: string; index: number }>()
   const supplementTask =
     collectionBatch && supplementTarget?.batchId === collectionBatch.id
@@ -313,8 +331,9 @@ export function AiDiagramDialog({
   const filePicker = useRef<HTMLInputElement>(null)
   const transcript = useRef<HTMLDivElement>(null)
   const followTranscript = useRef(true)
-  const anchoredTurn = useRef<number | undefined>(undefined)
-  const crossPending = crossReview?.rows.some(
+  const shownTurn = useRef<number | undefined>(undefined)
+  const lastReplyTurn = useRef(turns.at(-1)?.id)
+  const crossPending = !crossReview?.automatic && crossReview?.rows.some(
     (row) => row.candidate && !crossReview.applied.includes(row.base.id),
   )
   const [previewOpen, setPreviewOpen] = useState(false)
@@ -325,9 +344,13 @@ export function AiDiagramDialog({
   const [saving, setSaving] = useState(false)
   const [createdId, setCreatedId] = useState<string>()
   const root = useRef<HTMLElement>(null)
+  useViewChange(root, historyOpen ? 'history' : 'chat', '.ai-panel-body')
   const [position, setPosition] = useState<{ x: number; y: number }>()
+  const [size, setSize] = useState<{ width: number; height: number }>()
+  const [restoreBounds, setRestoreBounds] = useState<FloatingBounds>()
   const [dragging, setDragging] = useState(false)
-  const drag = useRef<{ id: number; dx: number; dy: number }>(null)
+  const floatingGesture = useRef<AbortController>(null)
+  const didResize = useRef(false)
   const field = useRef<HTMLTextAreaElement>(null)
   const pending = useRef<AbortController | null>(null)
   const savePending = useRef(false)
@@ -338,6 +361,10 @@ export function AiDiagramDialog({
   const selection = activeSnapshot?.selection
   const activeDocument = activeSnapshot?.document
   const reviewBase = review?.mode === 'edit' ? review.base : undefined
+  const previewFindings = useMemo(
+    () => review ? inspectAiPreview(review.candidate.document, reviewBase) : [],
+    [review, reviewBase],
+  )
   const coverage = useMemo(() => review?.mode === 'generate' && review.coverageRequirements
     ? inspectCourseworkCoverage(review.candidate.document, review.coverageRequirements) : [], [review])
   const stalePreview = useMemo(() =>
@@ -367,7 +394,8 @@ export function AiDiagramDialog({
   }
   const restoreConversation = (chat: AiConversation) => {
     turnId.current = (chat.turns.at(-1)?.id ?? -1) + 1
-    anchoredTurn.current = undefined
+    lastReplyTurn.current = chat.turns.at(-1)?.id
+    shownTurn.current = undefined
     followTranscript.current = true
     setSupplementTarget(undefined)
     setConversation(chat)
@@ -418,29 +446,83 @@ export function AiDiagramDialog({
     setPreviewOpen(false)
     setPreviewError('')
     setError('')
-    field.current?.focus()
+    field.current?.focus({ preventScroll: true })
   }
 
-  const move = (x: number, y: number) => {
-    const bounds = root.current?.getBoundingClientRect()
-    if (!bounds) return
+  const move = (x: number, y: number, dimensions?: { width: number; height: number }) => {
+    const panel = root.current
+    if (!panel) return
+    const { width, height } = dimensions ?? { width: panel.offsetWidth, height: panel.offsetHeight }
     setPosition({
-      x: Math.max(8, Math.min(x, window.innerWidth - bounds.width - 8)),
-      y: Math.max(8, Math.min(y, window.innerHeight - bounds.height - 8)),
+      x: Math.max(floatingInset, Math.min(x, window.innerWidth - width - floatingInset)),
+      y: Math.max(floatingInset, Math.min(y, window.innerHeight - height - floatingInset)),
     })
   }
-  const startDrag = (event: PointerEvent<HTMLElement>) => {
-    if (!floating || event.button !== 0 || drag.current || (event.target as HTMLElement).closest('button'))
-      return
-    const bounds = root.current!.getBoundingClientRect()
-    drag.current = { id: event.pointerId, dx: event.clientX - bounds.left, dy: event.clientY - bounds.top }
-    event.currentTarget.setPointerCapture(event.pointerId)
-    setDragging(true)
+  const readFloatingBounds = (): FloatingBounds => {
+    const panel = root.current!
+    const { left, top } = panel.getBoundingClientRect()
+    return { x: left, y: top, width: panel.offsetWidth, height: panel.offsetHeight }
   }
-  const stopDrag = (event: PointerEvent<HTMLElement>) => {
-    if (event.pointerId !== drag.current?.id) return
-    drag.current = null
-    setDragging(false)
+  const resizeFloating = ({ x, y, width, height }: FloatingBounds) => {
+    const dimensions = {
+      width: Math.min(window.innerWidth - 2 * floatingInset, Math.max(floatingMinWidth, width)),
+      height: Math.min(window.innerHeight - 2 * floatingInset, Math.max(floatingMinHeight, height)),
+    }
+    setSize(dimensions)
+    move(x, y, dimensions)
+  }
+  const toggleFloatingSize = () => {
+    if (restoreBounds) {
+      resizeFloating(restoreBounds)
+      setRestoreBounds(undefined)
+      return
+    }
+    const bounds = readFloatingBounds()
+    const width = Math.max(bounds.width, Math.min(800, window.innerWidth - 2 * floatingInset))
+    const height = window.innerHeight - 2 * floatingInset
+    setRestoreBounds(bounds)
+    resizeFloating({ ...bounds, width, height })
+  }
+  const startFloatingGesture = (event: PointerEvent<HTMLElement>, mode: 'move' | 'resize') => {
+    if (event.button !== 0 || !event.isPrimary || floatingGesture.current) return
+    if (mode === 'move' && (event.target as Element).closest('button')) return
+    event.preventDefault()
+    const { pointerId, clientX, clientY, currentTarget } = event
+    const bounds = readFloatingBounds()
+    const gesture = new AbortController()
+    const options = { signal: gesture.signal, capture: true }
+    floatingGesture.current = gesture
+    didResize.current = false
+    setDragging(mode === 'move')
+    currentTarget.focus({ preventScroll: true })
+    currentTarget.setPointerCapture(pointerId)
+    const end = (next?: globalThis.PointerEvent) => {
+      if (next && next.pointerId !== pointerId) return
+      gesture.abort()
+      floatingGesture.current = null
+      setDragging(false)
+    }
+    window.addEventListener(
+      'pointermove',
+      (next) => {
+        if (next.pointerId !== pointerId) return
+        const dx = next.clientX - clientX
+        const dy = next.clientY - clientY
+        if (mode === 'move') {
+          move(bounds.x + dx, bounds.y + dy, bounds)
+          return
+        }
+        if (!didResize.current && Math.max(Math.abs(dx), Math.abs(dy)) < 4) return
+        didResize.current = true
+        setRestoreBounds(undefined)
+        resizeFloating({ ...bounds, width: bounds.width + dx, height: bounds.height + dy })
+      },
+      options,
+    )
+    window.addEventListener('pointerup', end, options)
+    window.addEventListener('pointercancel', end, options)
+    currentTarget.addEventListener('lostpointercapture', end, { signal: gesture.signal })
+    window.addEventListener('blur', () => end(), { signal: gesture.signal })
   }
   useEffect(() => () => pending.current?.abort(), [])
   useEffect(() => {
@@ -453,23 +535,27 @@ export function AiDiagramDialog({
   }, [visible, floating, historyLoading, historyOpen])
   useLayoutEffect(() => {
     const log = transcript.current
-    if (!visible || !log) return
     const latest = turns.at(-1)
-    const longReply = latest?.role === 'assistant' && latest.text.length > 320
-    const startAtReply =
-      !pendingTurn &&
-      latest &&
-      latest.id !== anchoredTurn.current &&
-      (latest.crossResult || latest.id === dfdReview?.turnId || (longReply && followTranscript.current))
-    if (startAtReply) {
-      const item = log.querySelector(`[data-ai-turn="${latest.id}"]`)
-      if (item) {
-        anchoredTurn.current = latest.id
-        log.scrollTop += item.getBoundingClientRect().top - log.getBoundingClientRect().top - 10
-        followTranscript.current = log.scrollHeight - log.clientHeight - log.scrollTop <= 32
+    const isNew = latest && latest.id > (lastReplyTurn.current ?? -1)
+    lastReplyTurn.current = latest?.id
+    if (!visible || historyOpen || !log?.clientHeight) return
+    if (isNew && latest.role === 'assistant') {
+      revealChange(log.querySelector(`[data-ai-turn="${latest.id}"]`))
+    }
+    if (!pendingTurn && latest && latest.id !== shownTurn.current) {
+      shownTurn.current = latest.id
+      const longReply = latest.role === 'assistant' && latest.text.length > 320
+      if (followTranscript.current && (latest.crossResult || latest.id === dfdReview?.turnId || longReply)) {
+        const item = log.querySelector(`[data-ai-turn="${latest.id}"]`)
+        if (item) {
+          log.scrollTop += item.getBoundingClientRect().top - log.getBoundingClientRect().top - 10
+          followTranscript.current = log.scrollHeight - log.clientHeight - log.scrollTop <= 32
+          return
+        }
       }
-    } else if (followTranscript.current) log.scrollTop = log.scrollHeight
-  }, [visible, turns, pendingTurn, requesting, error, dfdReview?.turnId])
+    }
+    if (followTranscript.current) log.scrollTop = log.scrollHeight
+  }, [visible, historyOpen, turns, pendingTurn, requesting, error, dfdReview?.turnId])
   useEffect(() => {
     fileDragDepth.current = 0
     setFileDragging(false)
@@ -481,12 +567,14 @@ export function AiDiagramDialog({
       const rect = panel.getBoundingClientRect()
       if (!rect.width || !rect.height) return
       if (
-        rect.left < 8 ||
-        rect.top < 8 ||
-        rect.right > window.innerWidth - 8 ||
-        rect.bottom > window.innerHeight - 8
+        rect.left < floatingInset ||
+        rect.top < floatingInset ||
+        rect.right > window.innerWidth - floatingInset ||
+        rect.bottom > window.innerHeight - floatingInset
       )
         move(rect.x, rect.y)
+      const log = transcript.current
+      if (log && followTranscript.current) log.scrollTop = log.scrollHeight
     }
     const observer = new ResizeObserver(keepVisible)
     observer.observe(panel)
@@ -494,6 +582,9 @@ export function AiDiagramDialog({
     return () => {
       observer.disconnect()
       window.removeEventListener('resize', keepVisible)
+      floatingGesture.current?.abort()
+      floatingGesture.current = null
+      setDragging(false)
     }
   }, [floating, visible])
 
@@ -688,7 +779,7 @@ export function AiDiagramDialog({
           } else if (answer.action !== 'generate' || answer.diagramType !== task.kind)
             throw Error('AI 没有返回这张图的草稿。')
           else {
-            const candidate = compileAiDraft(answer.diagramType, answer.spec)
+            const candidate = compileAiDraft(answer.diagramType, answer.spec, { repairLayout: true })
             candidate.document.title = task.title
             result = {
               ...result,
@@ -703,6 +794,8 @@ export function AiDiagramDialog({
         }
         if (controller.signal.aborted) break
         batch = { ...batch, tasks: batch.tasks.map((other, i) => (i === index ? result : other)) }
+        if (!batch.delivery && batch.tasks.length > 1 && batch.tasks.every((item) => item.candidate || item.diagramId))
+          batch = { ...batch, delivery: 'pending' }
         const receipt =
           only !== undefined &&
           task.supplement &&
@@ -804,6 +897,79 @@ export function AiDiagramDialog({
     )
   }
 
+  async function requestBatchReview(
+    batch: AiCollectionBatch,
+    description: string,
+    intent: 'check' | 'edit',
+    files: AiAttachment[],
+    signal: AbortSignal,
+    rule?: string,
+  ) {
+    const original = turns.findLast((turn) => turn.role === 'user' && turn.id < batch.turnId)?.text
+    const context = [...new Set([original, brief, batch.facts].filter(Boolean))]
+      .join('\n\n')
+      .slice(0, AI_PROMPT_LIMIT)
+    const tasks = batch.tasks.filter(
+      (task) => task.candidate || documents.some(({ id }) => id === task.diagramId),
+    )
+    const canvases = await Promise.all(
+      tasks.map(async (task) =>
+        localCanvasSchema.parse({
+          document: task.candidate?.document ?? (await readDiagram(task.diagramId!)),
+          selected: [],
+        }),
+      ),
+    )
+    if (!canvases.length) throw Error('集合里还没有可以检查的图纸。')
+    const supplementalEvidence = Object.fromEntries(
+      tasks.flatMap(({ supplement }, index) => {
+        if (!supplement) return []
+        const snippets = [
+          ...supplement.replies.toReversed().map(({ answer }) => answer),
+          ...supplement.files
+            .toReversed()
+            .flatMap((file) => (file.type === 'text' ? [`${file.name}：${file.text}`] : [])),
+        ].filter(Boolean)
+        return snippets.length ? [[canvases[index].document.id, snippets.join('\n').slice(0, 1200)]] : []
+      }),
+    )
+    const crossDiagram = {
+      intent,
+      purpose: rule ? 'ruleChange' : 'delivery',
+      canvases,
+      supplementalEvidence,
+    } as const
+    const answer = await requestCollection(
+      {
+        mode: 'chat',
+        prompt: description,
+        ...withRetiredRules,
+        history: [],
+        attachments: files,
+        coursework: {
+          brief: context || undefined,
+          rules: [...effectiveRules, ...(batch.rules ?? [])].slice(-12),
+          drawings: [],
+        },
+        crossDiagram,
+      },
+      signal,
+    )
+    if (answer.action !== 'crossReview' && answer.action !== 'question')
+      throw Error('AI 没有返回整套图的检查结果。')
+    const rows =
+      answer.action === 'crossReview' ? compileCrossDiagramReview(crossDiagram, answer, description) : []
+    const evidenceSources = [
+      original ?? '',
+      brief,
+      ...effectiveRules,
+      ...(batch.rules ?? []),
+      ...files.flatMap((file) => (file.type === 'text' ? [file.text] : [])),
+      ...Object.values(supplementalEvidence),
+    ]
+    return { answer, rows, purpose: crossDiagram.purpose, evidenceSources }
+  }
+
   async function reviewCollection(description: string, intent: 'check' | 'edit', rule?: string) {
     if (!collectionBatch || pending.current || savePending.current || historyLoading || readPending.current)
       return
@@ -812,6 +978,8 @@ export function AiDiagramDialog({
       return
     }
     const batch = collectionBatch
+    automaticDelivery.current?.abort()
+    automaticDelivery.current = null
     const sent: AiTurn = {
       id: turnId.current++,
       role: 'user',
@@ -820,71 +988,32 @@ export function AiDiagramDialog({
     }
     const controller = new AbortController()
     pending.current = controller
-    followTranscript.current = true
     setPendingTurn(sent)
     setPrompt('')
     setError('')
     setRequesting(true)
     const files = [...(rule ? [] : references), ...attachments].slice(-AI_ATTACHMENT_COUNT)
     try {
-      const tasks = batch.tasks.filter(
-        (task) => task.candidate || documents.some(({ id }) => id === task.diagramId),
-      )
-      const canvases = await Promise.all(
-        tasks.map(async (task) =>
-          localCanvasSchema.parse({
-            document: task.candidate?.document ?? (await readDiagram(task.diagramId!)),
-            selected: [],
-          }),
-        ),
-      )
-      if (!canvases.length) throw Error('集合里还没有可以检查的图纸。')
-      const supplementalEvidence = Object.fromEntries(
-        tasks.flatMap(({ supplement }, index) => {
-          if (!supplement) return []
-          const snippets = [
-            ...supplement.replies.toReversed().map(({ answer }) => answer),
-            ...supplement.files
-              .toReversed()
-              .flatMap((file) => (file.type === 'text' ? [`${file.name}：${file.text}`] : [])),
-          ].filter(Boolean)
-          return snippets.length ? [[canvases[index].document.id, snippets.join('\n').slice(0, 1200)]] : []
-        }),
-      )
-      const crossDiagram = {
+      const { answer, rows, purpose } = await requestBatchReview(
+        batch,
+        description,
         intent,
-        purpose: rule ? 'ruleChange' : 'delivery',
-        canvases,
-        supplementalEvidence,
-      } as const
-      const answer = await requestCollection(
-        {
-          mode: 'chat',
-          prompt: description,
-          ...withRetiredRules,
-          history: [],
-          attachments: files,
-          coursework: {
-            brief: batch.facts || brief || undefined,
-            rules: [...effectiveRules, ...(batch.rules ?? [])].slice(-12),
-            drawings: [],
-          },
-          crossDiagram,
-        },
+        files,
         controller.signal,
+        rule,
       )
       if (controller.signal.aborted) return
       const responseId = turnId.current++
-      if (answer.action !== 'crossReview' && answer.action !== 'question')
-        throw Error('AI 没有返回整套图的检查结果。')
-      const rows =
-        answer.action === 'crossReview' ? compileCrossDiagramReview(crossDiagram, answer, description) : []
       const crossPreview = rows.some((row) => row.candidate)
         ? { turnId: responseId, rows, applied: [], rule }
         : undefined
       recordConversation({
         ...conversation,
         references: [...references, ...attachments].slice(-AI_ATTACHMENT_COUNT),
+        collectionBatch:
+          batch.delivery === 'pending' && rows.length === batch.tasks.length
+            ? { ...batch, delivery: 'checked' }
+            : batch,
         crossPreview,
         turns: [
           ...turns,
@@ -893,7 +1022,7 @@ export function AiDiagramDialog({
             id: responseId,
             role: 'assistant',
             text: rows.length ? describeCrossDiagramReview(answer.message, rows) : answer.message,
-            crossResult: rows.length ? crossResultOf(answer.message, rows, crossDiagram.purpose) : undefined,
+            crossResult: rows.length ? crossResultOf(answer.message, rows, purpose) : undefined,
             deliveryCollectionId: batch.id,
           },
         ],
@@ -912,6 +1041,130 @@ export function AiDiagramDialog({
       }
     }
   }
+
+  useEffect(
+    () => () => {
+      automaticDelivery.current?.abort()
+      automaticDelivery.current = null
+    },
+    [conversation.id, collectionBatch?.id],
+  )
+
+  useEffect(() => {
+    if (
+      !visible ||
+      !writable ||
+      historyLoading ||
+      requesting ||
+      saving ||
+      review ||
+      crossPending ||
+      collectionBatch?.delivery !== 'pending' ||
+      automaticDelivery.current ||
+      deliveryResult
+    )
+      return
+    const batch = collectionBatch
+    const chatId = conversation.id
+    const controller = new AbortController()
+    automaticDelivery.current = controller
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(16000)])
+    const files = references.slice(-AI_ATTACHMENT_COUNT)
+    void requestBatchReview(batch, automaticDeliveryPrompt, 'edit', files, signal)
+      .then(({ answer, rows, evidenceSources }) => {
+        if (controller.signal.aborted) return
+        if (answer.action !== 'crossReview' || rows.length !== batch.tasks.length) {
+          setDeliveryResult({ chatId, batch })
+          return
+        }
+        setDeliveryResult({
+          chatId,
+          batch,
+          message: answer.message,
+          rows: automaticDeliveryFindings(rows, evidenceSources),
+        })
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setDeliveryResult({ chatId, batch })
+      })
+      .finally(() => {
+        if (automaticDelivery.current === controller) automaticDelivery.current = null
+      })
+  }, [
+    visible,
+    writable,
+    historyLoading,
+    requesting,
+    saving,
+    review,
+    crossPending,
+    conversation.id,
+    collectionBatch,
+    deliveryResult,
+  ])
+
+  useEffect(() => {
+    if (!deliveryResult) return
+    const { chatId, batch, message } = deliveryResult
+    if (
+      chatId !== conversation.id ||
+      batch.id !== collectionBatch?.id ||
+      collectionBatch.delivery !== 'pending'
+    ) {
+      setDeliveryResult(undefined)
+      return
+    }
+    if (
+      !writable ||
+      historyLoading ||
+      requesting ||
+      saving ||
+      pending.current ||
+      savePending.current ||
+      review ||
+      crossPending
+    )
+      return
+    const rows = deliveryResult.rows?.filter(({ base }) => {
+      const original = batch.tasks.find((task) => task.candidate?.document.id === base.id)
+      return collectionBatch.tasks.some(
+        (task) =>
+          task.diagramId === base.id ||
+          (task.candidate && task.candidate.document === original?.candidate?.document),
+      )
+    })
+    const next: AiConversation = {
+      ...conversation,
+      collectionBatch: { ...collectionBatch, delivery: rows ? 'checked' : 'unavailable' },
+    }
+    if (rows?.length && message) {
+      const id = turnId.current++
+      next.turns = [
+        ...turns,
+        {
+          id,
+          role: 'assistant',
+          text: describeCrossDiagramReview(message, rows),
+          crossResult: crossResultOf(message, rows, 'delivery'),
+          deliveryCollectionId: batch.id,
+        },
+      ]
+      if (rows.some(({ candidate }) => candidate))
+        next.crossPreview = { turnId: id, rows, applied: [], automatic: true }
+    }
+    setDeliveryResult(undefined)
+    recordConversation(next)
+  }, [
+    deliveryResult,
+    conversation,
+    collectionBatch,
+    writable,
+    historyLoading,
+    requesting,
+    saving,
+    review,
+    crossPending,
+  ])
 
   async function saveCollection() {
     if (!collectionBatch || crossPending || pending.current || savePending.current || !writable) return
@@ -1161,6 +1414,7 @@ export function AiDiagramDialog({
     const sharedRule =
       collectionContext && (!targeted || intent === 'edit') && collectionRuleChange(description)
     if (collectionContext && ((intent && routedCharts === chatDiagrams) || sharedRule)) {
+      followTranscript.current = true
       await reviewCollection(description, intent ?? 'edit', sharedRule ? description : undefined)
       return
     }
@@ -1275,7 +1529,7 @@ export function AiDiagramDialog({
           if (active && (!referenceRequest.title || referenceRequest.title === active.title)) {
             engine?.flushEdit()
             dfdContextReference = readDfdContext(engine?.getSnapshot().document ?? active)
-            if (!dfdContextReference) throw Error('当前上下文图有未完成的数据流，请先在图形检查中核对。')
+            if (!dfdContextReference) throw Error('当前上下文图有未完成的数据流，请先核对画布上的数据流名称和连接端点。')
           } else if (!referenceRequest.current) {
             const candidates = chatDiagrams.filter(({ kind, id, title }) =>
               kind === 'dfd' && id !== active?.id && (!referenceRequest.title || title === referenceRequest.title),
@@ -1500,7 +1754,7 @@ export function AiDiagramDialog({
         nextPreviewTurnId = nextReview?.turnId
       } else if (answer.action === 'generate') {
         if (review) throw Error('这轮没有返回局部修改，已保留原预览。请说明要调整的图形或连线。')
-        const candidate = compileAiDraft(answer.diagramType, answer.spec)
+        const candidate = compileAiDraft(answer.diagramType, answer.spec, { repairLayout: !imageRedraw })
         if (!brief && (!files.length || description.length >= 40)) {
           const material = [...turns, sent]
             .filter(
@@ -1606,7 +1860,7 @@ export function AiDiagramDialog({
     if (!dfdReview || !writable || pending.current || savePending.current) return
     try {
       const candidate = confirm
-        ? compileAiDraft('dfd', confirmDfdFlowReview(dfdReview.draft))
+        ? compileAiDraft('dfd', confirmDfdFlowReview(dfdReview.draft), { repairLayout: true })
         : undefined
       const id = turnId.current++
       const scopeId = candidate?.document.id
@@ -1771,11 +2025,6 @@ export function AiDiagramDialog({
   function locateCheckedDiagram(id: string, cells: string[]) {
     if (collectionBatch?.tasks.some((task) => task.candidate?.document.id === id)) {
       setCollectionFocus({ id, cells })
-      requestAnimationFrame(() =>
-        transcript.current
-          ?.querySelector(`[data-ai-turn="${collectionBatch.turnId}"]`)
-          ?.scrollIntoView({ block: 'nearest' }),
-      )
     } else void locateDiagram(id, cells).catch((e) => setError(collectionMessage(e)))
   }
 
@@ -2130,6 +2379,26 @@ export function AiDiagramDialog({
                       ?.filter((c) => c.action !== '删除').map((c) => c.id)
                   }
                 />
+                {!!previewFindings.length && (
+                  <details className="ai-warnings">
+                    <summary>图纸检查 · {previewFindings.length} 项待核对</summary>
+                    <ul>
+                      {previewFindings.map(({ id, ids, message }, index) => (
+                        <li key={`${id}:${index}`}>
+                          <button
+                            type="button"
+                            className="ai-delivery-locate"
+                            onClick={() =>
+                              setCritiqueFocus({ id: review.candidate.document.id, cells: ids ?? [id] })
+                            }
+                          >
+                            {message}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
                 {!!review.candidate.warnings.length && (
                   <details className="ai-warnings">
                     <summary>待核对 · {review.candidate.warnings.length} 项</summary>
@@ -2182,11 +2451,12 @@ export function AiDiagramDialog({
       className={`ai-drawing-panel ${floating ? 'ai-floating' : 'ai-docked'} ${dragging ? 'ai-dragging' : ''}`}
       ref={root}
       hidden={!visible}
+      inert={!visible}
       role={visible ? (floating ? 'dialog' : 'region') : undefined}
       aria-modal={visible && floating ? false : undefined}
       style={
-        floating && position
-          ? { left: position.x, top: position.y, right: 'auto', bottom: 'auto' }
+        floating
+          ? { ...size, ...(position && { left: position.x, top: position.y, right: 'auto' }) }
           : undefined
       }
       aria-labelledby={floating ? 'ai-diagram-title' : 'studio-ai-tab'}
@@ -2236,14 +2506,7 @@ export function AiDiagramDialog({
             const rect = root.current!.getBoundingClientRect()
             move(rect.left + offset[0], rect.top + offset[1])
           }}
-          onPointerDown={startDrag}
-          onPointerMove={(event) => {
-            if (event.pointerId === drag.current?.id)
-              move(event.clientX - drag.current.dx, event.clientY - drag.current.dy)
-          }}
-          onPointerUp={stopDrag}
-          onPointerCancel={stopDrag}
-          onLostPointerCapture={stopDrag}
+          onPointerDown={(event) => startFloatingGesture(event, 'move')}
         >
           <span className="ai-dialog-icon">
             <Sparkles size={16} aria-hidden="true" />
@@ -2305,48 +2568,23 @@ export function AiDiagramDialog({
           )}
         </section>
         <div className="ai-chat-content" inert={historyOpen}>
-          {!!(references.length || brief || chatDiagrams.length) && (
-            <details className="ai-coursework">
-              <summary>
-                本轮课设 {chatDiagrams.length > 0 && <span>· {chatDiagrams.length} 张图</span>}
-              </summary>
-              <div className="ai-coursework-context">
-                {brief && (
-                  <span className="ai-coursework-material" title={brief}>
-                    对话中的题目
-                  </span>
-                )}
-                {references.map((file, i) => (
-                  <span key={i} className="ai-coursework-material" title={file.name}>
-                    <Paperclip size={12} aria-hidden="true" />
-                    {file.name}
-                  </span>
-                ))}
-                {chatDiagrams.map((diagram) => (
-                  <button
-                    type="button"
-                    className="button ai-coursework-diagram"
-                    key={diagram.id}
-                    title={diagram.title}
-                    aria-current={currentDocument?.id === diagram.id ? 'true' : undefined}
-                    disabled={requesting || saving}
-                    onClick={() => {
-                      void openDiagram(diagram.id).catch((e) =>
-                        setError(e instanceof Error ? e.message : '无法打开图纸。'),
-                      )
-                    }}
-                  >
-                    <span>{diagramDefinitions[diagram.kind].name}</span> {diagram.title}
-                  </button>
-                ))}
-              </div>
-            </details>
-          )}
           <div
             ref={transcript}
             className="ai-thread"
             role="log"
             aria-label="AI 对话"
+            onClickCapture={(event) => {
+              const control = event.target instanceof Element && event.target.closest('button[aria-expanded], summary')
+              if (!control) return
+              const log = event.currentTarget
+              const offset = control.getBoundingClientRect().top - log.getBoundingClientRect().top
+              followTranscript.current = false
+              requestAnimationFrame(() => {
+                if (!log.clientHeight || !control.isConnected) return
+                log.scrollTop += control.getBoundingClientRect().top - log.getBoundingClientRect().top - offset
+                followTranscript.current = log.scrollHeight - log.clientHeight - log.scrollTop <= 32
+              })
+            }}
             onScroll={({ currentTarget }) => {
               followTranscript.current =
                 currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop <= 32
@@ -2400,6 +2638,7 @@ export function AiDiagramDialog({
                   <AiCollectionReview
                     key={collectionBatch.id}
                     batch={collectionBatch}
+                    activeId={currentDocument?.id}
                     running={runningCollection}
                     busy={requesting || saving}
                     writable={writable}
@@ -2407,9 +2646,6 @@ export function AiDiagramDialog({
                     problems={deliveryProblems}
                     focus={collectionFocus}
                     onSave={() => void saveCollection()}
-                    onCheck={() =>
-                      void reviewCollection('对照原课设材料，检查整套图是否遗漏关键业务规则。', 'edit')
-                    }
                     onRun={(index) => void runCollection(conversation, index)}
                     onSupplement={chooseSupplement}
                     onPause={pauseCollection}
@@ -2614,6 +2850,34 @@ export function AiDiagramDialog({
           </form>
         </div>
       </div>
+      {floating && (
+        <button
+          className="tool ai-resize-handle"
+          type="button"
+          aria-label={restoreBounds ? '还原浮窗尺寸' : '放大浮窗，可用方向键调节尺寸'}
+          title={restoreBounds ? '拖动调节尺寸 · 点击还原' : '拖动调节尺寸 · 点击放大'}
+          onClick={(event) => {
+            if (!didResize.current || event.detail === 0) toggleFloatingSize()
+          }}
+          onKeyDown={(event) => {
+            const offsets: Record<string, [number, number]> = {
+              ArrowLeft: [-24, 0],
+              ArrowRight: [24, 0],
+              ArrowUp: [0, -24],
+              ArrowDown: [0, 24],
+            }
+            const offset = offsets[event.key]
+            if (!offset) return
+            event.preventDefault()
+            const bounds = readFloatingBounds()
+            setRestoreBounds(undefined)
+            resizeFloating({ ...bounds, width: bounds.width + offset[0], height: bounds.height + offset[1] })
+          }}
+          onPointerDown={(event) => startFloatingGesture(event, 'resize')}
+        >
+          <MoveDiagonal2 size={14} aria-hidden="true" />
+        </button>
+      )}
       {fileDragging && (
         <div className="ai-file-drop" data-accepts={canDropFiles} role="status">
           <div>

@@ -121,17 +121,31 @@ describe('library persistence and migration', () => {
     expect((await repo.list()).filter((item) => item.collection?.id === 'set')).toHaveLength(2)
     await ws.dispose()
   })
-  it('moves to trash and restores identity and content', async () => {
-    const repo = new LibraryRepository(new MemoryLibraryStore())
+  it('retains legacy deleted drawings in the raw backup and removes newly deleted drawings from the collection', async () => {
+    const store = new FaultStore()
+    const repo = new LibraryRepository(store)
     await repo.initialize()
-    const a = await repo.create(campusSample())
-    await repo.trash(a.id)
-    expect((await repo.index()).activeId).toBeUndefined()
-    await expect(repo.activate(a.id)).rejects.toThrow()
-    await expect(repo.scope(a.id).save(a)).rejects.toThrow()
-    await repo.trash(a.id, true)
-    expect((await repo.list())[0]).toMatchObject({ id: a.id, title: a.title })
-    expect((await repo.list())[0].trashedAt).toBeUndefined()
+    const a = campusSample(),
+      b = bankSample()
+    await repo.saveCollection('set', '课设练习', [a, b])
+    const firstKey = 'library-diagram:' + a.id
+    const legacy = { ...(store.data[firstKey] as object), trashedAt: '2026-01-01T00:00:00.000Z' }
+    store.data[firstKey] = legacy
+    await repo.initialize()
+    expect((await repo.list()).map(({ id }) => id)).toEqual([b.id])
+    expect((await repo.index()).collections?.[0].diagramIds).toEqual([b.id])
+    expect((await repo.raw())[firstKey]).toEqual(legacy)
+    await expect(repo.records(a.id)).rejects.toThrow('已删除')
+    await repo.activate(b.id)
+    store.fail = true
+    await expect(repo.deleteDiagram(b.id)).rejects.toThrow('disk full')
+    expect((await repo.index()).activeId).toBe(b.id)
+    store.fail = false
+    await repo.deleteDiagram(b.id)
+    expect(await repo.list()).toEqual([])
+    expect(await repo.index()).toMatchObject({ activeId: undefined, collections: [] })
+    expect((await repo.raw())['library-diagram:' + b.id]).toBeUndefined()
+    expect((await repo.raw())[firstKey]).toEqual(legacy)
   })
   it('imports whole bundles atomically, with fresh IDs and no collision overwrites', async () => {
     const repo = new LibraryRepository(new MemoryLibraryStore())
@@ -146,18 +160,23 @@ describe('library persistence and migration', () => {
     expect(await repo.list()).toHaveLength(2)
     expect((await repo.backup()).diagrams.every((d) => d.id !== a.id || d.title === a.title)).toBe(true)
   })
-  it('keeps custom templates independent and recoverable', async () => {
-    const repo = new LibraryRepository(new MemoryLibraryStore()),
+  it('deletes only the selected active template and keeps legacy deleted templates in the raw backup', async () => {
+    const store = new MemoryLibraryStore(),
+      repo = new LibraryRepository(store),
       doc = campusSample()
     await repo.initialize()
     await repo.saveTemplate(doc)
     doc.nodes[0].label = '已变更'
     const template = (await repo.templates())[0]
     expect(template.document.nodes[0].label).not.toBe('已变更')
-    await repo.updateTemplate(template.id, { title: '我的模板', trashedAt: new Date().toISOString() })
-    expect((await repo.templates())[0].trashedAt).toBeTruthy()
-    await repo.updateTemplate(template.id, { trashedAt: undefined })
+    const legacy = { ...template, id: 'old-template', trashedAt: '2026-01-01T00:00:00.000Z' }
+    store.data['library-templates-v1'] = [template, legacy]
+    expect(await repo.templates()).toHaveLength(1)
+    await repo.renameTemplate(template.id, '我的模板')
     expect((await repo.templates())[0].title).toBe('我的模板')
+    await repo.deleteTemplate(template.id)
+    expect(await repo.templates()).toEqual([])
+    expect((await repo.raw())['library-templates-v1']).toEqual([legacy])
   })
   it('cancels late initialization before any mutation', async () => {
     let release!: () => void
@@ -203,11 +222,11 @@ describe('workspace sessions', () => {
     await reopened.start(true)
     expect(reopened.getSnapshot().tabs.map(({ id }) => id)).toEqual([savedCopy.id, first.id])
     expect(reopened.getSnapshot().active?.id).toBe(savedCopy.id)
-    await reopened.trash(savedCopy.id)
+    await reopened.deleteDiagram(savedCopy.id)
     expect(reopened.getSnapshot().active?.id).toBe(first.id)
-    expect(reopened.getSnapshot().items.find((item) => item.id === savedCopy.id)?.trashedAt).toBeDefined()
+    expect(reopened.getSnapshot().items.find((item) => item.id === savedCopy.id)).toBeUndefined()
     expect(reopened.getSnapshot().items.find((item) => item.id === first.id)).toBeUndefined()
-    expect(reopened.getSnapshot().items.find((item) => item.id === draftCopy.id)?.trashedAt).toBeUndefined()
+    expect(reopened.getSnapshot().items.find((item) => item.id === draftCopy.id)).toBeDefined()
     await reopened.dispose()
   })
   it('restores edited drafts across reloads without listing them until explicitly saved', async () => {
@@ -264,7 +283,7 @@ describe('workspace sessions', () => {
     expect(draft.id).not.toBe(blank.id)
     expect(workspace.getSnapshot().items.map((item) => item.id)).toEqual([blank.id])
     await workspace.open(blank.id)
-    await workspace.trash(blank.id)
+    await workspace.deleteDiagram(blank.id)
     expect(workspace.getSnapshot().active?.engine.getSnapshot().document).toMatchObject({
       diagramType: 'free',
       title: '未命名图纸',
@@ -272,7 +291,7 @@ describe('workspace sessions', () => {
       edges: [],
     })
     expect(workspace.getSnapshot().active?.id).toBe(draft.id)
-    expect(workspace.getSnapshot().items.find((item) => item.id === blank.id)?.trashedAt).toBeDefined()
+    expect(workspace.getSnapshot().items.find((item) => item.id === blank.id)).toBeUndefined()
     await workspace.dispose()
   })
   it('keeps existing sessions and history if target activation fails', async () => {
@@ -293,7 +312,7 @@ describe('workspace sessions', () => {
     store.fail = false
     await ws.dispose()
   })
-  it('protects changed read-only sessions from close and trash until latest source backup', async () => {
+  it('protects changed read-only sessions from close and delete until latest source backup', async () => {
     const ws = new WorkspaceSession(new LibraryRepository(new MemoryLibraryStore()), false)
     await ws.start()
     const a = await ws.create(campusSample())
@@ -301,7 +320,7 @@ describe('workspace sessions', () => {
       d.title = '内存改动'
     })
     await expect(ws.close(a.id)).rejects.toThrow('源文件')
-    await expect(ws.trash(a.id)).rejects.toThrow('源文件')
+    await expect(ws.deleteDiagram(a.id)).rejects.toThrow('源文件')
     expect((await ws.backup()).diagrams[0].title).toBe('内存改动')
     a.downloadedRevision = a.engine.getSnapshot().document.revision
     await ws.close(a.id)

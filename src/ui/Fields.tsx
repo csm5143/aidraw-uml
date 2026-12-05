@@ -1,22 +1,31 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { EditorEngine } from '../core/editor'
 
-type EditProps = { engine: EditorEngine; value: string; label: string; apply: (text: string) => void }
-function useDraft({ engine, value, apply }: EditProps) {
+type EditProps = {
+  engine: EditorEngine
+  value: string
+  label: string
+  apply: (text: string) => void
+  onFinish?: () => void
+}
+function useDraft({ engine, value, apply, onFinish }: EditProps) {
   const [draft, setDraft] = useState(value),
     [error, setError] = useState('')
   const current = useRef(value),
     applyRef = useRef(apply),
+    finishRef = useRef(onFinish),
     initial = useRef(value),
     composing = useRef(false),
     delayed = useRef(false)
   applyRef.current = apply
+  finishRef.current = onFinish
   const edit = useRef({
     commit() {
       try {
         if (composing.current) throw new Error('请先完成输入法组词，再执行其他操作')
         applyRef.current(current.current)
         setError('')
+        finishRef.current?.()
       } catch (e) {
         setError(e instanceof Error ? e.message : '输入无法保存')
         throw e
@@ -26,6 +35,7 @@ function useDraft({ engine, value, apply }: EditProps) {
       current.current = initial.current
       setDraft(initial.current)
       setError('')
+      finishRef.current?.()
     },
   })
   useEffect(() => {
@@ -72,7 +82,7 @@ function useDraft({ engine, value, apply }: EditProps) {
       } catch {
         /* Keep the field draft and its inline error. */
       }
-    }
+    } else finishRef.current?.()
   }
   const key = (event: React.KeyboardEvent, multiline: boolean) => {
     if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -111,7 +121,9 @@ function useDraft({ engine, value, apply }: EditProps) {
   }
   return { draft, error, focus, change, blur, key, compositionStart, compositionEnd }
 }
-export function NameField(props: EditProps & { nameRef?: RefObject<HTMLTextAreaElement | null> }) {
+export function NameField(
+  props: EditProps & { nameRef?: RefObject<HTMLTextAreaElement | null>; rows?: number; maxLength?: number },
+) {
   const d = useDraft(props)
   return (
     <>
@@ -120,12 +132,12 @@ export function NameField(props: EditProps & { nameRef?: RefObject<HTMLTextAreaE
         aria-label={props.label}
         aria-invalid={!!d.error}
         value={d.draft}
-        maxLength={300}
-        rows={2}
+        maxLength={props.maxLength ?? 300}
+        rows={props.rows ?? 2}
         onFocus={d.focus}
         onChange={(e) => d.change(e.target.value)}
         onBlur={d.blur}
-        onKeyDown={(e) => d.key(e, true)}
+        onKeyDown={(e) => d.key(e, props.rows !== 1)}
         onCompositionStart={d.compositionStart}
         onCompositionEnd={(event) => d.compositionEnd(event.currentTarget.value)}
       />

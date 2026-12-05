@@ -6,6 +6,8 @@ import { selectionDocument } from '../export/selection'
 import type { ExportPreferences } from '../persistence/preferences'
 import { improvePaper, inspectPaper, type PaperIssue } from '../export/paper-export'
 import { PaperExportImage, PaperExportOptions } from './PaperExportOptions'
+import { useSuccessFeedback } from './change-feedback'
+import { useDialogExit } from './useDialogExit'
 export function ExportDialog({
   snapshot,
   defaults,
@@ -24,8 +26,7 @@ export function ExportDialog({
     [includeInk, setIncludeInk] = useState(true),
     [url, setUrl] = useState(''),
     [result, setResult] = useState<{ text: string; error?: boolean } | null>(null),
-    [busy, setBusy] = useState(false),
-    [closing, setClosing] = useState(false)
+    [busy, setBusy] = useState(false)
   const [paper, setPaper] = useState(false)
   const [paperWidth, setPaperWidth] = useState('160')
   const [minimum, setMinimum] = useState('8')
@@ -37,6 +38,7 @@ export function ExportDialog({
     result: ReturnType<typeof improvePaper>
   }>()
   const root = useRef<HTMLDivElement>(null)
+  const { closing, dismiss: finishClose } = useDialogExit(root)
   const pressedBackdrop = useRef(false)
   const disabled = busy || closing
   const paperSettings = useMemo(() => {
@@ -112,22 +114,9 @@ export function ExportDialog({
     root.current?.querySelector<HTMLElement>('button')?.focus()
     return () => returnFocus.current?.focus({ preventScroll: true })
   }, [returnFocus])
-  useEffect(() => {
-    if (!closing) return
-    // The dialog's exit animation ends after the backdrop fade. Reduced motion leaves no animation to wait for.
-    const animations = root.current?.getAnimations() ?? []
-    let active = true
-    void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
-      if (active) onClose()
-    })
-    return () => {
-      active = false
-    }
-  }, [closing, onClose])
   const dismiss = () => {
     if (disabled) return
-    root.current?.focus({ preventScroll: true })
-    setClosing(true)
+    finishClose(onClose)
   }
   const tooLarge =
     format === 'png' &&
@@ -136,10 +125,11 @@ export function ExportDialog({
       (rendered.height ?? 0) * scale > 16384)
   const multiplier = format === 'png' ? scale : 1
   const feedback = tooLarge ? { text: '图片尺寸过大，请降低倍数或改用 SVG', error: true } : result
+  const feedbackRef = useSuccessFeedback<HTMLSpanElement>(feedback)
   return (
     <div
       className="modal-backdrop export-backdrop"
-      data-closing={closing || undefined}
+      data-dialog-scrim={closing ? 'closing' : 'open'}
       onPointerDown={(event) => {
         pressedBackdrop.current = event.target === event.currentTarget
       }}
@@ -151,6 +141,8 @@ export function ExportDialog({
       <div
         ref={root}
         className="export-dialog"
+        data-dialog-phase={closing ? 'closing' : 'open'}
+        inert={closing}
         role="dialog"
         aria-modal="true"
         aria-labelledby="export-dialog-title"
@@ -187,6 +179,7 @@ export function ExportDialog({
           <button
             type="button"
             className="export-close"
+            data-close-export
             aria-label="关闭导出设置"
             disabled={disabled}
             onClick={dismiss}
@@ -359,7 +352,7 @@ export function ExportDialog({
                 {Math.ceil(rendered.width * multiplier)} × {Math.ceil(rendered.height * multiplier)} px
               </span>
             )}
-            <span role="status" className={feedback?.error ? 'export-feedback-error' : undefined}>
+            <span ref={feedbackRef} role="status" className={feedback?.error ? 'export-feedback-error' : undefined}>
               {feedback?.text}
             </span>
           </div>
@@ -369,6 +362,7 @@ export function ExportDialog({
             disabled={disabled || !rendered.doc || tooLarge || (paper && !paperSettings)}
             onClick={async () => {
               if (!rendered.doc) return
+              root.current?.focus({ preventScroll: true })
               setBusy(true)
               setResult(null)
               try {

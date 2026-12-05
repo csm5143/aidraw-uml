@@ -13,7 +13,7 @@ import type { EditorEngine } from '../core/editor'
 import type { Candidate } from './compile'
 import { type ExistingEdit, validateExisting } from './existing-draft'
 import { placeNewNodes } from './incremental-layout'
-import { routeAssociations } from './routing'
+import { routeUseCaseRelations } from './routing'
 export type StructureChange = {
   id: string
   action: '新增' | '删除' | '改名' | '增高'
@@ -67,10 +67,10 @@ export function reconcile(edit: ExistingEdit): IncrementalCandidate {
     doc.edges.push(e)
     newEdges.add(e.id)
   }
-  routeAssociations(doc, newEdges)
+  const routeWarnings = routeUseCaseRelations(doc, newEdges)
   const document = validateDiagram(doc),
     changes = diffStructure(base, document)
-  const warnings = inspectDrawing(document).map((i) => i.message)
+  const warnings = [...inspectDrawing(document).map((i) => i.message), ...routeWarnings]
   if (added.size && document.edges.some((e) => !newEdges.has(e.id) && e.routing === 'orthogonal'))
     warnings.push('旧自动正交线可能重新绕行；手工路径字段保持不变')
   return {

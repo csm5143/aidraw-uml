@@ -1,4 +1,5 @@
 import { actorGeometry, connectionPortIds, portPoint } from '../core/contours'
+import { isGroupingFrame } from '../core/common-shapes'
 import { rerouteMovedNestedLinks } from '../core/nested-routing'
 import {
   containerInsets,
@@ -19,7 +20,8 @@ import { centerline, inkNodePoints, makeInkNode, type InkStyle } from '../core/f
 import { messageRange, clamp } from '../core/constraints'
 import {
   canAttachRelation,
-  diagramDefinitions,
+  relationTools,
+  resolveDrawnRelation,
   isTextAnnotation,
   canConnect,
   edgeDiagramType,
@@ -31,7 +33,7 @@ import {
 import { nodeParts, partsSvg, type Part } from '../core/notation'
 import { freeLinePoints, freeLinePresets, type FreeLineStyle, type PaletteLine } from '../core/free-lines'
 import { endpointShapes, lineDash } from '../core/stroke'
-import { erCrowMarker, erCrowMarkers } from '../core/er'
+import { erCrowMarker, erCrowMarkers, hasErCardinality, inferErRelation, isErRelation } from '../core/er'
 import { dfdNotationIn } from '../core/dfd'
 import { Graph, Selection, Transform, Snapline, type Cell, type Node, type Edge } from '@antv/x6'
 import { EditorEngine } from '../core/editor'
@@ -65,8 +67,10 @@ import {
   type DiagramNode,
   type DiagramType,
   type NodeKind,
+  type NodePreset,
   type Point,
   type RelationKind,
+  type RelationTool,
 } from '../core/model'
 
 const GRID_STEP = 10
@@ -289,6 +293,7 @@ function relationLabels(
   return edgeAnnotations(edge, length, ends, vector).map((a) => ({
     attrs: {
       label: {
+        ...('field' in a && { 'data-end-field': a.field }),
         text: wrapLabel(a.text, a.width, fontSize).join('\n'),
         fontSize,
         fontWeight: bold ? 700 : 400,
@@ -296,10 +301,16 @@ function relationLabels(
         fill: textColor ?? (themed ? canvasLine : '#454754'),
         fontFamily: 'Microsoft YaHei, sans-serif',
       },
-      body: { fill: themed ? canvasBackground : '#ffffff', stroke: 'none' },
+      body: { fill: themed ? canvasBackground : '#ffffff', stroke: 'none', ...('field' in a && { 'data-end-field': a.field }) },
     },
     position: { distance: a.distance, offset: a.offset },
   }))
+}
+
+export type EdgeEndEdit = {
+  id: string
+  field: `${'source' | 'target'}${'Role' | 'Multiplicity'}`
+  point: Point
 }
 
 export class CanvasAdapter {
@@ -316,7 +327,7 @@ export class CanvasAdapter {
   private selectedKey = ''
   private messageDrag: { id: string; start: number; original: number; current: number } | null = null
   private currentDocument: Diagram | null = null
-  private relation: RelationKind = 'association'
+  private relation: RelationTool = 'association'
   private unsubscribe: () => void
   private destroyed = false
   private transform: Transform
@@ -328,7 +339,7 @@ export class CanvasAdapter {
   private lastClient: { x: number; y: number } | null = null
   private pointerPan: { x: number; y: number; button: number; mask: number } | null = null
   private panTool = false
-  private palettePreview?: { node: DiagramNode; svg: SVGSVGElement; point: Point }
+  private palettePreview?: { node: DiagramNode; preset?: NodePreset; svg: SVGSVGElement; point: Point }
   private linePalettePreview?: { line: PaletteLine; svg: SVGSVGElement; point: Point }
   private gestureOrigin: { x: number; y: number } | null = null
   private pointerMoved = false
@@ -344,8 +355,9 @@ export class CanvasAdapter {
     onZoom: (zoom: number) => void,
     private readOnly = false,
     private themed = false,
+    onEditEdgeEnd?: (edit: EdgeEndEdit) => void,
   ) {
-    this.relation = diagramDefinitions[engine.getSnapshot().document.diagramType].relations[0]
+    this.relation = relationTools(engine.getSnapshot().document.diagramType)[0]
     this.busy = readOnly
     this.graph = new Graph({
       container,
@@ -373,8 +385,7 @@ export class CanvasAdapter {
           !this.gesture &&
           !this.freehand?.active &&
           (this.readOnly || !this.busy),
-        minScale: readOnly ? 0.05 : 0.2,
-        maxScale: 2.5,
+        ...this.zoomLimits,
       },
       highlighting: {
         magnetAdsorbed: { name: 'className', args: { className: 'aidraw-snap-target' } },
@@ -410,7 +421,7 @@ export class CanvasAdapter {
         validateMagnet: ({ cell }) => !this.graph.isSelected(cell) && !this.panTool,
         createEdge: () =>
           this.graph.createEdge({
-            attrs: edgeAttrs(this.relation, undefined, this.themed),
+            attrs: edgeAttrs(this.relation === 'erAuto' ? 'erAttributeLink' : this.relation, undefined, this.themed),
             data: { kind: this.relation },
             zIndex: this.engine.getSnapshot().document.nodes.filter(isContainer).length,
           }),
@@ -418,7 +429,11 @@ export class CanvasAdapter {
           if (sourceCell?.getData()?.kind === 'freehand' || targetCell?.getData()?.kind === 'freehand')
             return false
           const pending = edge?.getData()?.pendingRelation
-          const kind: RelationKind = pending ?? edge?.getData()?.kind ?? this.relation
+          const kind: RelationTool = pending ?? edge?.getData()?.kind ?? this.relation
+          if (kind === 'erAuto' || (!pending && isErRelation(kind))) {
+            return canAttachRelation(this.engine.getSnapshot().document.diagramType, 'erAuto',
+              sourceCell?.getData()?.kind, targetCell?.getData()?.kind, !!sourceCell && sourceCell.id === targetCell?.id)
+          }
           if (
             sourceCell &&
             targetCell &&
@@ -441,13 +456,12 @@ export class CanvasAdapter {
           if (edge?.getData()?.kind === 'freeLine')
             return !sourceCell || !targetCell || sourceCell.id !== targetCell.id
           if (!sourceCell || !targetCell) return false
-          return canConnect(
-            this.engine.getSnapshot().document.diagramType,
-            sourceCell.getData()?.kind,
-            targetCell.getData()?.kind,
-            edge?.getData()?.kind ?? this.relation,
-            sourceCell.id === targetCell.id,
-          )
+          const type = this.engine.getSnapshot().document.diagramType
+          const source = sourceCell.getData()?.kind
+          const target = targetCell.getData()?.kind
+          const self = sourceCell.id === targetCell.id
+          const resolved = resolveDrawnRelation(type, kind, source, target, self)
+          return !!resolved && canConnect(type, source, target, resolved, self)
         },
       },
     })
@@ -503,6 +517,26 @@ export class CanvasAdapter {
     })
     this.graph.on('node:dblclick', ({ node }: { node: Node }) => {
       if (!readOnly && node.getData()?.kind !== 'freehand') onEdit(node.id)
+    })
+    this.graph.on('edge:dblclick', ({ edge, view, e }) => {
+      if (this.readOnly || this.busy || !onEditEdgeEnd) return
+      const doc = engine.getSnapshot().document
+      const model = doc.edges.find(({ id }) => id === edge.id)
+      if (!model || !isErRelation(model.kind)) return
+      const point = this.graph.clientToLocal(e.clientX, e.clientY)
+      const side = view.getClosestPointRatio(point) <= 0.5 ? 'source' : 'target'
+      const node = doc.nodes.find(({ id }) => id === model[side])
+      if (!node) return
+      const hit = (e.target as Element)?.closest('[data-end-field]')?.getAttribute('data-end-field')
+      const field = hit === 'sourceRole' || hit === 'targetRole' || hit === 'sourceMultiplicity' || hit === 'targetMultiplicity'
+        ? hit : hasErCardinality(model, node.kind) ? `${side}Multiplicity` as const : `${side}Role` as const
+      try {
+        engine.flushEdit()
+        engine.setSelection([model.id])
+        onEditEdgeEnd({ id: model.id, field, point: { x: point.x, y: point.y } })
+      } catch (error) {
+        this.onError(error instanceof Error ? error.message : '请先完成当前输入')
+      }
     })
     this.graph.on('blank:click', () => {
       if (!this.syncing && !readOnly && !this.panTool) {
@@ -616,7 +650,8 @@ export class CanvasAdapter {
         },
       )
       window.addEventListener('pointerdown', this.beginGesture, true)
-      window.addEventListener('pointerup', this.endGesture)
+      // Blank-area selection can consume the bubbling release. Schedule the fallback before X6 handles it.
+      window.addEventListener('pointerup', this.endGesture, true)
       window.addEventListener('mouseup', this.endGesture)
       window.addEventListener('pointermove', this.trackPointer, true)
       window.addEventListener('pointercancel', this.cancelGesture)
@@ -723,6 +758,8 @@ export class CanvasAdapter {
         if (part.attrs.fill === '#ffffff') part.attrs.fill = 'var(--wb-node-fill)'
       }
     }
+    if (n.kind === 'hyperlink' && !n.style.textColor)
+      for (const part of parts) if (part.tag === 'text') part.attrs.fill = 'var(--wb-link)'
     return parts
   }
 
@@ -735,7 +772,7 @@ export class CanvasAdapter {
       const parts = this.displayParts(n, node.getData()?.containsItems === true)
       node.setMarkup([
         { tagName: n.ink ? 'path' : 'rect', selector: 'hit' },
-        ...(n.lanes || n.kind === 'groupFrame' ? [{ tagName: 'rect', selector: 'headerHit' }] : []),
+        ...(n.lanes || isGroupingFrame(n.kind) ? [{ tagName: 'rect', selector: 'headerHit' }] : []),
         ...parts.map((p, i) => ({ tagName: p.tag, selector: `p${i}` })),
       ])
       node.setAttrs(
@@ -750,7 +787,7 @@ export class CanvasAdapter {
                 strokeLinejoin: 'round',
                 pointerEvents: 'stroke',
               }
-            : n.lanes || n.kind === 'groupFrame'
+            : n.lanes || isGroupingFrame(n.kind)
               ? {
                   x: 0,
                   y: 0,
@@ -762,7 +799,7 @@ export class CanvasAdapter {
                   pointerEvents: 'stroke',
                 }
               : { x: 0, y: 0, width: n.width, height: n.height, fill: 'transparent', stroke: 'none' },
-          ...(n.lanes || n.kind === 'groupFrame'
+          ...(n.lanes || isGroupingFrame(n.kind)
             ? {
                 headerHit: {
                   x: 0,
@@ -809,15 +846,16 @@ export class CanvasAdapter {
   }
 
   private beginGesture = (event: PointerEvent) => {
+    if (!this.container.contains(event.target as globalThis.Node)) return
+    // A new button press can arrive before the previous pointerup fallback runs.
+    if (this.endTimer && this.gesture) this.finishGesture()
     if (
       event.button === 0 &&
       !this.panTool &&
       !this.freehand?.enabled &&
-      !this.pointerPan &&
-      this.container.contains(event.target as globalThis.Node)
+      !this.pointerPan
     ) {
       if (this.busy) return
-      if (this.endTimer) this.finishGesture()
       if (this.cancelled) {
         this.cancelled = false
         this.currentDocument = null
@@ -1095,7 +1133,15 @@ export class CanvasAdapter {
         ]
       const source = cell.getSourceCellId(),
         target = cell.getTargetCellId()
-      const kind = persisted?.kind ?? cell.getData()?.kind ?? this.relation
+      const tool: RelationTool = persisted?.kind ?? cell.getData()?.kind ?? this.relation
+      const from = doc.nodes.find((node) => node.id === source)
+      const to = doc.nodes.find((node) => node.id === target)
+      const reconnectEr = isErRelation(tool) && persisted && (persisted.source !== source || persisted.target !== target)
+      const kind = resolveDrawnRelation(doc.diagramType, reconnectEr ? 'erAuto' : tool, from?.kind, to?.kind, source === target)
+      if (!kind) {
+        if ((source && target) || persisted) invalidConnection = true
+        return []
+      }
       const free = kind === 'freeLine'
       if ((!source || !target) && !free) {
         if (original.edges.some((e) => e.id === cell.id)) invalidConnection = true
@@ -1103,6 +1149,11 @@ export class CanvasAdapter {
       }
       const existing = persisted
       const edge = existing ? clone(existing) : { ...makeEdge(source ?? '', target ?? '', kind), id: cell.id }
+      if ((reconnectEr || edge.kind !== kind) && from && to) {
+        edge.kind = kind
+        if (!hasErCardinality(edge, from.kind)) delete edge.sourceMultiplicity
+        if (!hasErCardinality(edge, to.kind)) delete edge.targetMultiplicity
+      }
       if (existing?.kind === 'freeLine' && (!existing.source || !existing.target) && source && target)
         completedLines.add(edge.id)
       const vertices = cell.getVertices().map((v) => ({ x: v.x, y: v.y }))
@@ -1182,16 +1233,15 @@ export class CanvasAdapter {
       }
       const pending = edge.pendingRelation
       if (pending && source && target) {
-        const from = doc.nodes.find((node) => node.id === source),
-          to = doc.nodes.find((node) => node.id === target)
-        if (!from || !to || !canConnect(doc.diagramType, from.kind, to.kind, pending, source === target)) {
+        const resolved = pending === 'erAuto' ? inferErRelation(from?.kind, to?.kind, source === target) : pending
+        if (!resolved || !from || !to || !canConnect(doc.diagramType, from.kind, to.kind, resolved, source === target)) {
           invalidConnection = true
           return []
         }
-        edge.kind = pending
-        if (pending === 'communicationLink') edge.messages = []
+        edge.kind = resolved
+        if (resolved === 'communicationLink') edge.messages = []
         delete edge.pendingRelation
-        if (source === target && !isSequenceRelation(pending)) {
+        if (source === target && !isSequenceRelation(resolved)) {
           const loop = specialRoute(doc, edge)
           if (loop) {
             edge.sourceAnchor = { mode: 'fixed', x: 1, y: 0.3 }
@@ -1211,7 +1261,7 @@ export class CanvasAdapter {
         edge.targetAnchor = { mode: 'auto' }
       }
       const position = cell.getLabelAt(0)?.position
-      if (typeof position === 'object') {
+      if (typeof position === 'object' && (!isErRelation(edge.kind) || edge.label)) {
         if (typeof position.distance === 'number')
           edge.labelPosition.distance = Math.max(0, Math.min(1, position.distance))
         if (typeof position.offset === 'number') edge.labelPosition.offset = position.offset
@@ -1304,11 +1354,16 @@ export class CanvasAdapter {
     }
   }
 
+  /** Refresh the contents of a read-only comparison without resetting its viewport. */
+  showPreviewDocument(document: Diagram) {
+    if (this.readOnly) this.render(document)
+  }
+
   private render(preview?: Diagram) {
     if (this.destroyed) return
     const snapshot = this.engine.getSnapshot(),
       doc = preview ?? snapshot.document
-    const relations = diagramDefinitions[snapshot.document.diagramType].relations
+    const relations = relationTools(snapshot.document.diagramType)
     if (!relations.includes(this.relation)) this.relation = relations[0]
     this.syncing = true
     try {
@@ -1360,7 +1415,7 @@ export class CanvasAdapter {
                 : {}),
             })
           node.setZIndex(
-            n.kind === 'swimlaneGroup' || n.kind === 'groupFrame'
+            n.kind === 'swimlaneGroup' || isGroupingFrame(n.kind)
               ? -3
               : n.kind === 'fragment'
                 ? -2
@@ -1587,7 +1642,7 @@ export class CanvasAdapter {
     }
   }
 
-  setRelation(kind: RelationKind) {
+  setRelation(kind: RelationTool) {
     this.relation = kind
   }
   setPanTool(enabled: boolean) {
@@ -1664,8 +1719,14 @@ export class CanvasAdapter {
     else this.graph.disableSnapline()
     this.positionPalettePreview()
   }
+  private get zoomLimits() {
+    return { minScale: this.readOnly ? 0.05 : MIN_CANVAS_ZOOM, maxScale: 2.5 }
+  }
   zoom(delta: number) {
-    this.graph.zoom(delta, { minScale: this.readOnly ? 0.05 : MIN_CANVAS_ZOOM, maxScale: 2.5 })
+    this.graph.zoom(delta, this.zoomLimits)
+  }
+  zoomTo(scale: number) {
+    this.graph.zoomTo(scale, this.zoomLimits)
   }
   focus(ids: string[], padding?: number) {
     const cells = ids.map((id) => this.graph.getCellById(id)).filter((c): c is Cell => !!c)
@@ -1726,11 +1787,11 @@ export class CanvasAdapter {
     svg.style.translate = `${origin.x - rect.left}px ${origin.y - rect.top}px`
     svg.style.scale = String(scale)
   }
-  showPalettePreview(kind: NodeKind, point: Point) {
+  showPalettePreview(kind: NodeKind, point: Point, preset?: NodePreset) {
     if (this.busy || this.active) return
-    if (this.palettePreview?.node.kind !== kind) {
+    if (this.palettePreview?.node.kind !== kind || this.palettePreview.preset !== preset) {
       this.clearPalettePreview()
-      const node = makeNode(kind, { x: 0, y: 0 }, dfdNotationIn(this.engine.getSnapshot().document))
+      const node = makeNode(kind, { x: 0, y: 0 }, dfdNotationIn(this.engine.getSnapshot().document), preset)
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
       svg.setAttribute('class', 'canvas-drop-preview')
       svg.setAttribute('aria-hidden', 'true')
@@ -1738,7 +1799,7 @@ export class CanvasAdapter {
       svg.setAttribute('height', String(node.height))
       svg.innerHTML = partsSvg(paletteOutline(node))
       this.container.append(svg)
-      this.palettePreview = { node, svg, point }
+      this.palettePreview = { node, preset, svg, point }
     }
     this.palettePreview.point = point
     this.positionPalettePreview()
@@ -1756,7 +1817,7 @@ export class CanvasAdapter {
       const routing = typeof line === 'string' ? 'straight' : line.routing
       let style: FreeLineStyle
       if (typeof line === 'string') {
-        const visual = relationVisual({ kind: line })
+        const visual = relationVisual({ kind: line === 'erAuto' ? 'erAttributeLink' : line })
         style = {
           pattern: visual.dashed ? 'dashed' : 'solid',
           start: visual.diamond ? (visual.filled ? 'filledDiamond' : 'diamond') : 'none',
@@ -1811,12 +1872,12 @@ export class CanvasAdapter {
     this.linePalettePreview.point = point
     this.positionPalettePreview()
   }
-  addNode(kind: NodeKind, clientPoint?: Point, paletteType?: DiagramType) {
+  addNode(kind: NodeKind, clientPoint?: Point, paletteType?: DiagramType, preset?: NodePreset) {
     const size =
       this.palettePreview?.node.kind === kind
         ? this.palettePreview.node
-        : makeNode(kind, { x: 0, y: 0 }, dfdNotationIn(this.engine.getSnapshot().document))
-    this.engine.addNode(kind, this.palettePosition(size, clientPoint), paletteType, !clientPoint)
+        : makeNode(kind, { x: 0, y: 0 }, dfdNotationIn(this.engine.getSnapshot().document), preset)
+    this.engine.addNode(kind, this.palettePosition(size, clientPoint), paletteType, !clientPoint, preset)
   }
   addPaletteLine(line: PaletteLine, clientPoint?: Point) {
     const center = this.palettePosition({ width: 0, height: 0 }, clientPoint)
@@ -1853,7 +1914,7 @@ export class CanvasAdapter {
     clearTimeout(this.endTimer)
     this.unsubscribe()
     window.removeEventListener('pointerdown', this.beginGesture, true)
-    window.removeEventListener('pointerup', this.endGesture)
+    window.removeEventListener('pointerup', this.endGesture, true)
     window.removeEventListener('mouseup', this.endGesture)
     window.removeEventListener('pointermove', this.trackPointer, true)
     window.removeEventListener('pointercancel', this.cancelGesture)

@@ -149,16 +149,10 @@ export function CrossDiagramReview({
                       aria-expanded={open}
                       aria-label={(open ? '收起' : '预览') + '「' + row.title + '」'}
                       disabled={busy}
-                      onClick={(event) => {
+                      onClick={() => {
                         setRenderError('')
                         setApplyError('')
                         setExpanded(open ? undefined : id)
-                        if (!open) {
-                          const item = event.currentTarget.closest('li')
-                          requestAnimationFrame(() =>
-                            item?.querySelector('.ai-review-details')?.scrollIntoView({ block: 'nearest' }),
-                          )
-                        }
                       }}
                     >
                       {open ? '收起预览' : '查看预览'}

@@ -12,6 +12,8 @@ import {
 import { reconcile, assertExistingCurrent, type IncrementalCandidate } from '../generation/reconcile'
 import { CreatedDocumentError } from '../workspace/session'
 import { GenerationPreview } from './GenerationPreview'
+import { useAddedRow, useViewChange } from './change-feedback'
+import { useDialogExit } from './useDialogExit'
 export function StructureEditDialog({
   engine,
   edit,
@@ -28,7 +30,7 @@ export function StructureEditDialog({
   onApply: (candidate: IncrementalCandidate) => void
   onCreate?: (candidate: IncrementalCandidate) => Promise<void>
   onOpenCreated?: (id: string) => Promise<void>
-  onClose: () => void
+  onClose: (applied: boolean) => void
   protectedStorage: boolean
 }) {
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot),
@@ -42,6 +44,9 @@ export function StructureEditDialog({
     [focus, setFocus] = useState<string[]>([]),
     [resetting, setResetting] = useState(false),
     [createdId, setCreatedId] = useState<string | undefined>(edit.createdId)
+  const { closing, dismiss } = useDialogExit(root)
+  const markAdded = useAddedRow(root)
+  useViewChange(root, preview ? 'preview' : 'edit', '.generation-review, .structure-form')
   const stale = snapshot.document.id !== edit.base.id || snapshot.document.revision !== edit.base.revision,
     d = edit.draft,
     all = [...d.actors, ...d.usecases]
@@ -91,7 +96,7 @@ export function StructureEditDialog({
       return
     }
     request.current++
-    onClose()
+    dismiss(() => onClose(false))
   }
   const generate = () => {
     if (composing.current || adopting.current) {
@@ -133,7 +138,7 @@ export function StructureEditDialog({
         if (mode === 'create') await onCreate?.(preview!)
         else onApply(preview!)
       }
-      onClose()
+      dismiss(() => onClose(true))
     } catch (e) {
       if (e instanceof CreatedDocumentError) {
         setCreatedId(e.createdId)
@@ -160,6 +165,7 @@ export function StructureEditDialog({
     const a = available?.a ?? d.actors[0],
       u = available?.u ?? d.usecases[0]
     if (!a || !u) return
+    markAdded('.structure-relation:last-child')
     change({
       ...d,
       relations: [...d.relations, { rowId: newId(), kind: 'association', source: a.rowId, target: u.rowId }],
@@ -181,9 +187,11 @@ export function StructureEditDialog({
     change({ ...d, relations: d.relations.map((a) => (a.rowId === r.rowId ? next : a)) })
   }
   return (
-    <div className="modal-backdrop generation-backdrop">
+    <div className="modal-backdrop generation-backdrop" data-dialog-scrim={closing ? 'closing' : 'open'}>
       <div
         className="generation-dialog structure-dialog"
+        data-dialog-phase={closing ? 'closing' : 'open'}
+        inert={closing}
         role="dialog"
         aria-modal="true"
         aria-labelledby="structure-title"
@@ -231,6 +239,7 @@ export function StructureEditDialog({
             type="button"
             className="tool"
             aria-label="关闭结构修改"
+            data-close-draft
             disabled={working && adopting.current}
             onClick={close}
           >
@@ -337,13 +346,16 @@ export function StructureEditDialog({
                   <button
                     className="button"
                     disabled={d[kind].length >= (kind === 'actors' ? 6 : 18)}
-                    onClick={() => change({ ...d, [kind]: [...d[kind], { rowId: newId(), name: '' }] })}
+                    onClick={() => {
+                      markAdded(`[data-row-list="${kind}"] > :last-child`)
+                      change({ ...d, [kind]: [...d[kind], { rowId: newId(), name: '' }] })
+                    }}
                   >
                     <Plus size={14} />
                     添加{kind === 'actors' ? '参与者' : '用例'}
                   </button>
                 </div>
-                <div className="structure-node-list">
+                <div className="structure-node-list" data-row-list={kind}>
                   {d[kind].map((n, i) => (
                     <div className="structure-node" key={n.rowId}>
                       <span className="structure-row-kind">{n.existingId ? '原有' : '新增'}</span>

@@ -2,8 +2,9 @@ import { changeLane, assignLane, resolveLaneDrop, groupMinimumHeight } from './s
 import { freeLinePoints, freeLinePresets, type FreeLinePreset } from './free-lines'
 import { messageBottom, messageRange, insertSequenceGap, SEQUENCE } from './constraints'
 import { parseClassMembers } from './class-member-input'
-import { diagramDefinitions, isSequenceRelation, nodeDiagramType, specialRoute } from './uml'
+import { diagramDefinitions, isSequenceRelation, isTextAnnotation, nodeDiagramType, resolveDrawnRelation, specialRoute } from './uml'
 import { contentSize } from './notation'
+import { isCommonAnnotation } from './common-shapes'
 import {
   clone,
   emptyDiagram,
@@ -18,8 +19,9 @@ import {
   type DiagramEdge,
   type DiagramType,
   type NodeKind,
+  type NodePreset,
   type Point,
-  type RelationKind,
+  type RelationTool,
   type UmlRelationKind,
 } from './model'
 import { defaultStyle, minimumResizeSize } from './geometry'
@@ -146,16 +148,19 @@ export class EditorEngine {
     this.doc = { ...clone(entry.after), revision: ++this.sequence }
     this.emit(`重做：${entry.label}`)
   }
-  addNode(kind: NodeKind, position: Point, paletteType?: DiagramType, preferSelection = true) {
+  addNode(kind: NodeKind, position: Point, paletteType?: DiagramType, preferSelection = true, preset?: NodePreset) {
     this.flushEdit()
+    const annotation = isTextAnnotation(kind)
+    const { diagramType, nodes, edges } = this.doc
+    const blank = diagramType !== 'free' && !nodes.length && !edges.length
     const type =
-      this.doc.diagramType !== 'free' && !this.doc.nodes.length && !this.doc.edges.length
-        ? (paletteType ?? this.doc.diagramType)
-        : paletteType && !diagramDefinitions[this.doc.diagramType].nodes.includes(kind)
+      blank && paletteType && (!annotation || paletteType !== 'free')
+        ? paletteType
+        : paletteType && !annotation && !diagramDefinitions[diagramType].nodes.includes(kind)
           ? 'free'
-          : this.doc.diagramType
-    if (!diagramDefinitions[type].nodes.includes(kind)) throw Error('当前图纸不支持此图元')
-    const node = makeNode(kind, position, dfdNotationIn(this.doc))
+          : diagramType
+    if (!annotation && !diagramDefinitions[type].nodes.includes(kind)) throw Error('当前图纸不支持此图元')
+    const node = makeNode(kind, position, dfdNotationIn(this.doc), preset)
     const dfdNumber = nextDfdNumber(kind, this.doc)
     if (dfdNumber) node.dfdNumber = dfdNumber
     if (kind === 'usecase') {
@@ -239,9 +244,14 @@ export class EditorEngine {
           node.kind === 'profileFrame' ||
           node.kind === 'profileMetaclass' ||
           node.kind === 'erTable' ||
+          isCommonAnnotation(node.kind) ||
           isNestedKind(node.kind))
       ) {
         const size = contentSize(node)
+        if (node.kind === 'gridTable' && node.width < size.width) {
+          if (update.width !== undefined || node.locked) throw Error(`表格的最小宽度为 ${size.width}`)
+          node.width = size.width
+        }
         if (node.height < size.height) {
           if (node.locked) throw Error('内容需要更多高度，请解锁并扩大图形')
           assertStereotypeGrowthFits(doc, node, size.height)
@@ -284,11 +294,14 @@ export class EditorEngine {
   connect(
     source: string,
     target: string,
-    kind: RelationKind,
+    tool: RelationTool,
     details: Partial<DiagramEdge> = {},
     afterMessageId?: string,
   ) {
     this.flushEdit()
+    const nodeKind = (id: string) => this.doc.nodes.find((node) => node.id === id)?.kind
+    const kind = resolveDrawnRelation(this.doc.diagramType, tool, nodeKind(source), nodeKind(target), source === target)
+    if (!kind) throw Error('这两个图形之间没有适用的 E-R 关系')
     const edge = { ...makeEdge(source, target, kind), ...details, source, target, kind }
     if (kind === 'freeLine') edge.lineStyle ??= freeLinePresets[0].style
     const sequence = isSequenceRelation(kind)
@@ -345,13 +358,15 @@ export class EditorEngine {
       routing: preset.routing,
     }
     this.commit('添加自由线', (doc) => {
-      doc.diagramType = 'free'
-      doc.schemaVersion = 5
+      if (!diagramDefinitions[doc.diagramType].relations.includes('freeLine')) {
+        doc.diagramType = 'free'
+        doc.schemaVersion = 5
+      }
       doc.edges.push(edge)
     })
     this.setSelection([edge.id])
   }
-  addPendingRelation(start: Point, end: Point, kind: UmlRelationKind) {
+  addPendingRelation(start: Point, end: Point, kind: UmlRelationKind | 'erAuto') {
     const edge = {
       ...makeEdge('', '', 'freeLine'),
       pendingRelation: kind,
@@ -359,6 +374,13 @@ export class EditorEngine {
       targetPoint: end,
     }
     this.commit('添加待连接关系', (doc) => {
+      if (kind === 'erAuto' && !doc.nodes.length && !doc.edges.length && !doc.dfdLevel && !doc.dfdContext &&
+          doc.diagramType !== 'er' && doc.diagramType !== 'free') {
+        const blank = emptyDiagram('er')
+        if (doc.title === `未命名${diagramDefinitions[doc.diagramType].name}`) doc.title = blank.title
+        doc.diagramType = 'er'
+        doc.schemaVersion = blank.schemaVersion
+      }
       doc.edges.push(edge)
     })
     this.setSelection([edge.id])

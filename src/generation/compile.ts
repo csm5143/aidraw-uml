@@ -9,7 +9,7 @@ import {
   type DiagramNode,
 } from '../core/model'
 import { projectAttachment } from '../core/geometry'
-import { crossesNode, routeAssociations } from './routing'
+import { crossesNode, routeUseCaseRelations } from './routing'
 import { layoutSpec, layoutUseCaseGroups } from './layout'
 import { validateSpec, inspectSpec } from './spec'
 
@@ -92,9 +92,9 @@ export function compileSpec(input: unknown, columns?: number, defaultBoundary = 
     nodes,
     edges,
   }
-  routeAssociations(draft)
+  const routeWarnings = routeUseCaseRelations(draft)
   const document = validateDiagram(draft)
-  const warnings = [...inspectSpec(spec), ...inspectDiagram(document).map((i) => i.message)]
+  const warnings = [...inspectSpec(spec), ...inspectDiagram(document).map((i) => i.message), ...routeWarnings]
   if (document.edges.some((edge) => crossesNode(document, edge)))
     warnings.push('部分连线可能经过其他图形，应用后可调整折点或图形位置')
   return { document, warnings: [...new Set(warnings)] }

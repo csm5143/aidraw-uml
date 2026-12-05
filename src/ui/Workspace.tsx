@@ -10,6 +10,8 @@ import { App, type CanvasFocus } from './App'
 import { DocumentTabs } from './DocumentTabs'
 import './workbench.css'
 import { LibraryDialog } from './LibraryDialog'
+import { ImportDialog } from './ImportDialog'
+import type { ImportPlan } from '../persistence/import'
 import type { DiagramSession, WorkspaceSession } from '../workspace/session'
 import type { WriteLease } from '../persistence/autosave'
 import type { AiHistoryStore } from '../persistence/ai-history'
@@ -38,6 +40,18 @@ export function Workspace({
   const [aiMount] = useState(() => document.createElement('div'))
   const readDiagram = useCallback((id: string) => workspace.readDiagramForReview(id), [workspace])
   const [aiDock, setAiDock] = useState<HTMLDivElement | null>(null)
+  const aiDockScroll = useRef<number | undefined>(undefined)
+  const rememberAiScroll = useCallback(() => {
+    const thread = aiMount.querySelector<HTMLDivElement>('.ai-thread')
+    if (thread?.clientHeight) aiDockScroll.current = thread.scrollTop
+  }, [aiMount])
+  const setAiDockSlot = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (!node && aiMount.parentElement?.classList.contains('ai-dock-slot')) rememberAiScroll()
+      setAiDock(node)
+    },
+    [aiMount, rememberAiScroll],
+  )
   const [canvasFocus, setCanvasFocus] = useState<CanvasFocus>()
   const onCanvasRevealHandled = useCallback((request: CanvasFocus) => {
     setCanvasFocus((current) => (current === request ? undefined : current))
@@ -51,6 +65,8 @@ export function Workspace({
   const [systemDark, setSystemDark] = useState(systemTheme.matches)
   const theme = preferences.theme === 'system' ? (systemDark ? 'dark' : 'light') : preferences.theme
   const [settings, setSettings] = useState<SettingsPage | null>(null)
+  const [importPlan, setImportPlan] = useState<ImportPlan | null>(null)
+  const workspaceRoot = useRef<HTMLDivElement>(null)
   const settingsReturn = useRef<HTMLElement | null>(null)
   const updatePreferences = (patch: Partial<Preferences>) => {
     const next = { ...currentPreferences.current, ...patch }
@@ -74,10 +90,6 @@ export function Workspace({
     activity.owner.activityForm = form
     setActivity({ ...activity, form })
   }
-  const completedActivity = () => {
-    if (activity) activity.owner.activityForm = undefined
-    setActivity(null)
-  }
   const openStructured = (kind: StructuredDraftKind, owner: DiagramSession) => {
     owner.guard?.()
     setStructured({ kind, owner, form: owner.structuredForm ?? { text: '' } })
@@ -86,11 +98,6 @@ export function Workspace({
     if (!structured) return
     structured.owner.structuredForm = form
     setStructured({ ...structured, form })
-  }
-  const completedStructured = () => {
-    if (!structured) return
-    rememberStructured({ text: '' })
-    setStructured(null)
   }
   const run = useCallback(async (fn: () => unknown) => {
     setError('')
@@ -112,17 +119,16 @@ export function Workspace({
         opener ??
         (document.activeElement instanceof HTMLElement && document.activeElement !== document.body
           ? document.activeElement
-          : null)
+          : document.querySelector<HTMLElement>('[data-open-settings]'))
       setSettings(page)
     })
-  const closeSettings = () => {
-    setSettings(null)
-    requestAnimationFrame(() => {
-      const target = settingsReturn.current
-      if (target?.isConnected) target.focus()
-      else document.querySelector<HTMLElement>('[data-open-settings]')?.focus()
-    })
-  }
+  useLayoutEffect(() => {
+    const target = settingsReturn.current
+    if (settings || state.busy || !target) return
+    settingsReturn.current = null
+    const opener = target.isConnected ? target : document.querySelector<HTMLElement>('[data-open-settings]')
+    opener?.focus({ preventScroll: true })
+  }, [settings, state.busy])
   useEffect(() => {
     const unload = (e: BeforeUnloadEvent) => {
       if (workspace.dirty) {
@@ -139,14 +145,19 @@ export function Workspace({
       current && 'before' in current && current.diagramId !== active?.id ? undefined : current,
     )
   }, [active?.id])
-  const modalOpen = !!dialog || !!activity || !!structured || !!settings
+  const modalOpen = !!dialog || !!activity || !!structured || !!settings || !!importPlan
   const aiDocked = aiPlacement === 'docked' && !!active
   const aiVisible = aiPlacement !== 'closed'
   useLayoutEffect(() => {
     const host = aiDocked && aiDock ? aiDock : aiHome.current
     if (!host || aiMount.parentElement === host) return
     const focused = aiMount.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null
+    const thread = aiMount.querySelector<HTMLDivElement>('.ai-thread')
+    // Each canvas owns a dock slot. Capture the scroll offset before React removes the old slot.
+    const offset = aiDockScroll.current ?? thread?.scrollTop
     host.append(aiMount)
+    if (thread && offset !== undefined) thread.scrollTop = offset
+    aiDockScroll.current = undefined
     focused?.focus({ preventScroll: true })
   }, [aiDock, aiDocked, aiMount])
   const openAi = () =>
@@ -168,8 +179,9 @@ export function Workspace({
       })
   }
   const saveDrawing = useCallback(() => void run(() => workspace.saveActive()), [workspace, run])
+  const tabScrollLeft = useRef(0)
   const documentTabs = (
-    <DocumentTabs workspace={workspace} tabs={state.tabs} activeId={active?.id} run={run} />
+    <DocumentTabs workspace={workspace} tabs={state.tabs} activeId={active?.id} scrollLeft={tabScrollLeft} run={run} />
   )
   const navigation = (
     <div className="studio-navigation">
@@ -204,7 +216,7 @@ export function Workspace({
     </button>
   )
   return (
-    <div className="workspace-root" data-workspace-theme={theme}>
+    <div className="workspace-root" data-workspace-theme={theme} ref={workspaceRoot}>
       {!active && (
         <header className="app-header studio-titlebar" inert={modalOpen || state.busy}>
           {navigation}
@@ -228,24 +240,25 @@ export function Workspace({
             footerStart={documentTabs}
             aiDocked={aiDocked}
             aiFloating={aiVisible && !aiDocked}
-            aiDockRef={setAiDock}
+            aiDockRef={setAiDockSlot}
             aiActionsRef={setAiActions}
             onShowAi={openAi}
             onShowProperties={() => closeAi(false)}
-            onFloatAi={() => setAiPlacement('floating')}
+            onFloatAi={() => {
+              rememberAiScroll()
+              setAiPlacement('floating')
+            }}
             settingsAction={settingsAction}
             preferences={preferences}
             onPreferencesChange={updatePreferences}
             onSaveDrawing={workspace.writable ? saveDrawing : undefined}
-            readRelatedDiagram={readDiagram}
             onSaveTemplate={() =>
               void run(async () => {
                 await workspace.saveTemplate()
                 setDialog('templates')
               })
             }
-            importState={{ count: state.items.length, tabs: state.tabs.length }}
-            onImport={(doc) => workspace.create(doc, true, true).then(() => {})}
+            onRequestImport={setImportPlan}
             onCreateCandidate={(candidate) => workspace.create(candidate.document, true).then(() => {})}
             onCreateExisting={(candidate, edit) =>
               workspace.createExisting(candidate, edit, active.engine).then(() => {})
@@ -273,7 +286,14 @@ export function Workspace({
           visible={aiVisible}
           floating={!aiDocked}
           dockActions={aiActions}
-          onDock={active ? () => setAiPlacement('docked') : undefined}
+          onDock={
+            active
+              ? () => {
+                  rememberAiScroll()
+                  setAiPlacement('docked')
+                }
+              : undefined
+          }
           currentDocument={active?.engine.getSnapshot().document}
           documents={state.items.flatMap((item) => {
             if (item.trashedAt || item.protected || item.unavailable || !item.diagramType) return []
@@ -330,11 +350,11 @@ export function Workspace({
           writable={workspace.writable && lease.writable}
           onCreate={async ({ document }) => {
             await workspace.create(document, true)
-            completedStructured()
+            structured.owner.structuredForm = undefined
           }}
           onOpenCreated={async (id) => {
             await workspace.openCreated(id)
-            completedStructured()
+            structured.owner.structuredForm = undefined
           }}
         />
       )}
@@ -346,22 +366,38 @@ export function Workspace({
           writable={workspace.writable && lease.writable}
           onCreate={async ({ document }) => {
             await workspace.create(document, true)
-            completedActivity()
+            activity.owner.activityForm = undefined
           }}
           onOpenCreated={async (id) => {
             await workspace.openCreated(id)
-            completedActivity()
+            activity.owner.activityForm = undefined
           }}
         />
       )}
       {dialog && <LibraryDialog workspace={workspace} initialTab={dialog} onClose={() => setDialog(null)} />}
+      {importPlan && (
+        <ImportDialog
+          plan={importPlan}
+          count={state.items.length}
+          tabs={state.tabs.length}
+          commit={async () => {
+            await workspace.create(importPlan.documents[0], true, true)
+          }}
+          close={() => {
+            setImportPlan(null)
+            requestAnimationFrame(() =>
+              workspaceRoot.current?.querySelector<HTMLElement>('.studio-more > button')?.focus({ preventScroll: true }),
+            )
+          }}
+        />
+      )}
       {settings && (
         <SettingsDialog
           initialPage={settings}
           preferences={preferences}
           storageError={preferenceError}
           onChange={updatePreferences}
-          onClose={closeSettings}
+          onClose={() => setSettings(null)}
         />
       )}
       {error && (

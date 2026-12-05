@@ -1,0 +1,183 @@
+.palette-manager-bar {
+  flex: none;
+  padding: 8px var(--wb-panel-inset) 10px;
+  background: var(--wb-surface);
+}
+.workspace-root .palette-manager-bar button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 34px;
+  border-radius: 7px;
+  background: var(--wb-active);
+  color: var(--wb-ink);
+  font-size: 13px;
+  font-weight: 550;
+}
+.workspace-root .palette-manager-bar button:hover:enabled {
+  background: var(--wb-press);
+}
+.workspace-root .palette-manager-bar button:active:enabled {
+  background: color-mix(in srgb, var(--wb-ink) 12%, var(--wb-press));
+}
+.shape-library-dialog {
+  width: min(780px, calc(100vw - 24px));
+  height: min(548px, calc(100dvh - 24px));
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--wb-line);
+  border-radius: 14px;
+  background: var(--wb-surface);
+  color: var(--wb-ink);
+  box-shadow: 0 16px 64px var(--wb-shadow);
+}
+.shape-library-dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.shape-library-dialog::backdrop {
+  background: var(--wb-scrim);
+}
+.shape-library-dialog > header,
+.shape-library-dialog > footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 18px;
+}
+.shape-library-dialog > header {
+  border-bottom: 1px solid var(--wb-line);
+}
+.shape-library-dialog h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+}
+.shape-library-dialog > footer {
+  border-top: 1px solid var(--wb-line);
+}
+.shape-library-dialog > footer span {
+  flex: 1;
+  font-size: 12px;
+  color: var(--wb-quiet);
+}
+.shape-library-dialog > footer button {
+  min-width: 66px;
+}
+.shape-library-browser {
+  display: grid;
+  grid-template-columns: clamp(126px, 25%, 196px) minmax(0, 1fr);
+  min-height: 0;
+}
+.shape-library-browser nav,
+.shape-library-preview {
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.shape-library-browser nav {
+  padding: 12px 8px;
+  background: color-mix(in srgb, var(--wb-active) 55%, var(--wb-surface));
+}
+.shape-library-browser nav section + section {
+  margin-top: 14px;
+}
+.shape-library-browser nav h3 {
+  margin: 4px 10px;
+  font-size: 12px;
+  color: var(--wb-quiet);
+  font-weight: 550;
+}
+.library-choice {
+  display: flex;
+  align-items: center;
+  padding-left: 10px;
+  border-radius: 6px;
+}
+.library-choice[data-previewing] {
+  background: var(--wb-press);
+}
+.library-choice input {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--wb-canvas-selection);
+  cursor: pointer;
+}
+.workspace-root .library-choice button {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 8px;
+  color: var(--wb-label);
+  background: transparent;
+  font-size: 13px;
+  text-align: left;
+}
+.library-choice:hover {
+  background: var(--wb-active);
+}
+.library-choice button[aria-pressed='true'] {
+  font-weight: 600;
+}
+.shape-library-preview {
+  padding: 18px;
+}
+.shape-library-preview h3 {
+  margin: 0 0 14px;
+  font-size: 16px;
+}
+.shape-library-preview p {
+  margin: -6px 0 14px;
+  color: var(--wb-quiet);
+  font-size: 12px;
+}
+.palette-samples {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 75px), 1fr));
+  gap: 6px;
+}
+.palette-sample {
+  min-width: 0;
+  margin: 0;
+  padding: 5px 2px;
+  text-align: center;
+}
+.palette-sample > div {
+  display: grid;
+  place-items: center;
+  height: 44px;
+  color: var(--wb-drawing-line);
+}
+.palette-sample svg {
+  width: 48px;
+  height: 31px;
+}
+.palette-sample svg.lucide {
+  width: 24px;
+  height: 24px;
+}
+.palette-sample figcaption {
+  margin-top: 3px;
+  color: var(--wb-quiet);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 480px) {
+  .shape-library-preview {
+    padding: 12px 8px;
+  }
+  .palette-samples {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 62px), 1fr));
+    gap: 4px;
+  }
+}

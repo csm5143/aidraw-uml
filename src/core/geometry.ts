@@ -1,4 +1,5 @@
 import { contourPoint } from './contours'
+import { isCommonAnnotation, isGroupingFrame } from './common-shapes'
 import { isContainer, groupMinimumHeight } from './swimlanes'
 import { circleKinds, diamondKinds } from './uml'
 import { isDfdBubble } from './dfd'
@@ -55,12 +56,18 @@ export function minimumResizeSize(node: DiagramNode, nodes: DiagramNode[]) {
   if (node.kind === 'swimlaneGroup')
     return { width: node.width, height: groupMinimumHeight({ nodes } as Diagram, node) }
   const minimum = minimumSize(node.kind)
+  const commonSize = isCommonAnnotation(node.kind) ? contentSize(node) : undefined
   const children = nodes.filter((n) => n.parentId === node.id && !n.port)
   const insets = isNestedContainer(node.kind) ? containerInsets(node) : { right: 16, bottom: 16 }
   return {
-    width: Math.max(minimum.width, ...children.map((n) => n.x + n.width + insets.right)),
+    width: Math.max(
+      minimum.width,
+      node.kind === 'gridTable' ? (commonSize?.width ?? 0) : 0,
+      ...children.map((n) => n.x + n.width + insets.right),
+    ),
     height: Math.max(
       minimum.height,
+      commonSize?.height ?? 0,
       node.instance ||
         node.kind === 'component' ||
         node.kind === 'compositeFrame' ||
@@ -180,16 +187,16 @@ export function renderOrder(nodes: DiagramNode[]): DiagramNode[] {
   nodes.forEach(depth)
   return [
     ...nodes.filter((n) => n.kind === 'swimlaneGroup'),
-    ...nodes.filter((n) => n.kind === 'groupFrame'),
+    ...nodes.filter((n) => isGroupingFrame(n.kind)),
     ...nodes.filter((n) => n.kind === 'fragment'),
     ...nodes.filter((n) => n.kind === 'lifeline'),
     ...nodes
-      .filter((n) => n.kind === 'boundary' || (n.kind !== 'groupFrame' && isNestedContainer(n.kind)))
+      .filter((n) => n.kind === 'boundary' || (!isGroupingFrame(n.kind) && isNestedContainer(n.kind)))
       .toSorted((a, b) => depth(a) - depth(b)),
     ...nodes.filter(
       (n) =>
         !isContainer(n) &&
-        n.kind !== 'groupFrame' &&
+        !isGroupingFrame(n.kind) &&
         n.kind !== 'fragment' &&
         n.kind !== 'lifeline' &&
         n.kind !== 'freehand',

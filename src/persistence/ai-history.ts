@@ -41,6 +41,7 @@ export type AiCrossPreview = {
   rows: CrossDiagramRow[]
   applied: string[]
   rule?: string
+  automatic?: boolean
 }
 
 export type AiTurn = {

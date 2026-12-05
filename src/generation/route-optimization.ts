@@ -221,3 +221,20 @@ export function applyRouteOptimization(engine: EditorEngine, preview: RouteOptim
     draft.edges = clone(preview.document.edges)
   })
 }
+
+export function repairObstructedPreviewRoutes(document: Diagram) {
+  // Keep the automatic pass small. Dense drawings use their compiler's layout and explicit route tools.
+  if (document.edges.length > 24 || document.nodes.length > 32 || routeOptimizationUnavailable(document))
+    return document
+  const obstructed = new Set(
+    inspectAiRoutes(document).flatMap(({ kind, ids }) => (kind === '连线穿过图形' ? ids : [])),
+  )
+  if (!obstructed.size || obstructed.size > 3) return document
+  try {
+    const { document: repaired, before, after, changedIds } = buildRouteOptimization(document, obstructed)
+    if (after.through < before.through && changedIds.every((id) => obstructed.has(id))) return repaired
+  } catch {
+    // The original preview remains usable if the optional layout pass cannot complete.
+  }
+  return document
+}

@@ -2,25 +2,22 @@ import { StructureEditDialog } from './StructureEditDialog'
 import { readExisting, type ExistingEdit } from '../generation/existing-draft'
 import { applyExisting, type IncrementalCandidate } from '../generation/reconcile'
 import { ImportDialog } from './ImportDialog'
+import { ColorPickerLayer } from './ColorField'
 import { readImportFile, type ImportPlan } from '../persistence/import'
-import { diagramDefinitions, edgeDiagramType, isSequenceRelation } from '../core/uml'
-import {
-  RelationIcon,
-  ShapeLibrary,
-  paletteDiagramType,
-  paletteDragType,
-  paletteGroupDragType,
-} from './ShapeLibrary'
+import { diagramDefinitions, edgeDiagramType, isSequenceRelation, relationTools } from '../core/uml'
+import { RelationIcon, ShapeLibrary, paletteDragType } from './ShapeLibrary'
 import { FreeLineProperties, lineDragType } from './FreeLines'
 import type { PaletteLine } from '../core/free-lines'
 import { UmlEdgeProperties, MessageComposer } from './UmlProperties'
-import { umlTemplates } from '../core/uml-samples'
+import { ReferenceDialog } from './ReferenceDialog'
 import { NodeProperties, EdgeProperties } from './Properties'
 import type { PropertyTab } from './PropertyAppearance'
+import { revealChange, useSuccessFeedback } from './change-feedback'
+import { useDisplayedMenu } from './useDisplayedMenu'
 import {
   useCallback,
   useEffect,
-  useMemo,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -28,7 +25,6 @@ import {
 } from 'react'
 import {
   ArrowDownToLine,
-  Check,
   ChevronDown,
   FilePlus2,
   ExternalLink,
@@ -37,7 +33,6 @@ import {
   Grid2X2,
   Hand,
   Link2,
-  Magnet,
   Maximize,
   Minus,
   MoreHorizontal,
@@ -45,22 +40,24 @@ import {
   PenLine,
   Plus,
   Redo2,
-  ScanLine,
   Save,
   PanelRight,
   Sparkles,
   Undo2,
   X,
 } from 'lucide-react'
-import { CanvasAdapter } from '../canvas/adapter'
+import { CanvasAdapter, type EdgeEndEdit } from '../canvas/adapter'
+import { EdgeEndLabelEditor } from './EdgeEndLabelEditor'
+import { CanvasLabelEditor, canEditCanvasLabel } from './CanvasLabelEditor'
+import { webLink } from '../core/common-content'
 import { EditorEngine } from '../core/editor'
-import { emptyDiagram, relationNames, type NodeKind, type RelationKind } from '../core/model'
-import { bankSample, campusSample } from '../core/samples'
+import { emptyDiagram, relationToolName, type DiagramType, type NodeKind, type NodePreset, type RelationTool } from '../core/model'
+import { dfdNotationIn } from '../core/dfd'
 import { downloadSource, type Startup } from '../persistence/storage'
 import { Autosave, type WriteLease } from '../persistence/autosave'
 import { RecoveryDialog } from './RecoveryDialog'
 import { TitleField } from './Fields'
-import { renderSvg, exportPng, exportSvg } from '../export/export'
+import { exportPng, exportSvg } from '../export/export'
 import { GenerationDialog } from './GenerationDialog'
 import { emptySpec } from '../generation/spec'
 import type { StructuredDraftKind } from '../generation/structured-draft'
@@ -73,7 +70,6 @@ import { ExportDialog } from './ExportDialog'
 import { defaultPreferences, type Preferences } from '../persistence/preferences'
 import { VisualStylePicker } from './VisualStylePicker'
 import { BatchStyle } from './BatchStyle'
-import { inspectDrawing } from '../core/checks'
 import { separateAiLines } from '../generation/ai-local-routing'
 import { applyRouteOptimization, buildRouteOptimization, routeOptimizationUnavailable, type RouteOptimization } from '../generation/route-optimization'
 import { RouteOptimizationDialog } from './RouteOptimizationDialog'
@@ -87,7 +83,7 @@ function Tool({
   children,
   active,
   ...rest
-}: { title: string; children: ReactNode; active?: boolean } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+}: { title: string; children: ReactNode; active?: boolean } & React.ComponentPropsWithRef<'button'>) {
   return (
     <button
       type="button"
@@ -103,11 +99,67 @@ function Tool({
 const editableTarget = (target: EventTarget | null) =>
   target instanceof HTMLElement && !!target.closest('input,textarea,select,[contenteditable="true"]')
 
+function ZoomPercentage({ zoom, onApply }: { zoom: number; onApply: (scale: number) => void }) {
+  const [draft, setDraft] = useState<{ initial: string; value: string } | null>(null)
+  const percent = Number((zoom * 100).toFixed(2)) + '%'
+  const start = (field: HTMLInputElement) => {
+    setDraft({ initial: percent, value: percent })
+    field.select()
+  }
+  const apply = () => {
+    if (draft === null) return
+    const match = /^(\d+(?:\.\d*)?|\.\d+)\s*%?$/.exec(draft.value.normalize('NFKC').trim())
+    if (draft.value !== draft.initial && match) {
+      const value = Number(match[1])
+      if (Number.isFinite(value)) onApply(value / 100)
+    }
+    setDraft(null)
+  }
+  return (
+    <input
+      className="zoom-percentage"
+      type="text"
+      inputMode="decimal"
+      aria-label="画布缩放百分比"
+      title="双击或按 Enter 输入缩放百分比"
+      readOnly={draft === null}
+      value={draft?.value ?? percent}
+      onDoubleClick={(event) => {
+        if (draft === null) start(event.currentTarget)
+      }}
+      onChange={(event) => {
+        if (draft) setDraft({ ...draft, value: event.target.value })
+      }}
+      onBlur={apply}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          if (draft === null) start(event.currentTarget)
+          else apply()
+        } else if (event.key === 'Escape' && draft !== null) {
+          event.preventDefault()
+          event.stopPropagation()
+          setDraft(null)
+        }
+      }}
+    />
+  )
+}
+
 export type CanvasFocus =
   | { diagramId: string; cells: string[] }
   | { diagramId: string; before: Diagram; revision: number }
 
-export function App({
+export function App(props: React.ComponentProps<typeof EditorWorkspace>) {
+  return (
+    <ColorPickerLayer>
+      <EditorWorkspace {...props} />
+    </ColorPickerLayer>
+  )
+}
+
+function EditorWorkspace({
   engine,
   initialWarning,
   autosave,
@@ -115,8 +167,7 @@ export function App({
   startup,
   managedSession,
   externalBusy = false,
-  onImport,
-  importState,
+  onRequestImport,
   onCreateCandidate,
   onCreateExisting,
   onOpenCreated,
@@ -135,7 +186,6 @@ export function App({
   preferences: sharedPreferences,
   onPreferencesChange,
   onSaveDrawing,
-  readRelatedDiagram,
   onSaveTemplate,
   canvasFocus,
   onCanvasRevealHandled,
@@ -147,8 +197,7 @@ export function App({
   startup: Startup
   managedSession?: DiagramSession
   externalBusy?: boolean
-  importState?: { count: number; tabs: number }
-  onImport?: (document: Diagram) => Promise<void>
+  onRequestImport?: (plan: ImportPlan) => void
   onCreateCandidate?: (candidate: Candidate) => Promise<void>
   onCreateExisting?: (candidate: IncrementalCandidate, edit: ExistingEdit) => Promise<void>
   onOpenCreated?: (id: string) => Promise<void>
@@ -167,7 +216,6 @@ export function App({
   preferences?: Preferences
   onPreferencesChange?: (patch: Partial<Preferences>) => void
   onSaveDrawing?: () => void
-  readRelatedDiagram?: (id: string) => Promise<Diagram>
   onSaveTemplate?: () => void
   canvasFocus?: CanvasFocus
   onCanvasRevealHandled?: (request: CanvasFocus) => void
@@ -179,6 +227,8 @@ export function App({
     adapter = useRef<CanvasAdapter | null>(null),
     file = useRef<HTMLInputElement>(null)
   const nameInput = useRef<HTMLTextAreaElement>(null)
+  const [inlineLabelId, setInlineLabelId] = useState<string>()
+  const [edgeEndEdit, setEdgeEndEdit] = useState<EdgeEndEdit>()
   useEffect(() => {
     if (canvasFocus?.diagramId !== doc.id) return
     // The adapter restores the active sheet's view on its first frame.
@@ -207,7 +257,7 @@ export function App({
   }, [canvasFocus, doc.id, engine, onCanvasRevealHandled])
   const aiPanelState = useRef({ aiDocked, onShowProperties })
   aiPanelState.current = { aiDocked, onShowProperties }
-  const draggedKind = useRef<NodeKind | null>(null)
+  const draggedShape = useRef<{ kind: NodeKind; type: DiagramType; preset?: NodePreset } | null>(null)
   const draggedLine = useRef<PaletteLine | null>(null)
   const [importPlan, setImportPlan] = useState<ImportPlan | null>(null)
   const [zoom, setZoom] = useState(1)
@@ -216,13 +266,18 @@ export function App({
   const changePreferences =
     onPreferencesChange ?? ((patch) => setLocalPreferences((old) => ({ ...old, ...patch })))
   const { grid, snap } = preferences
-  const [preferredRelation, setRelation] = useState<RelationKind>(definition.relations[0])
-  const relation = definition.relations.includes(preferredRelation)
+  const availableTools = relationTools(doc.diagramType)
+  const [preferredRelation, setRelation] = useState<RelationTool>(availableTools[0])
+  const relation = availableTools.includes(preferredRelation)
     ? preferredRelation
-    : definition.relations[0]
-  const chooseRelation = (kind: RelationKind) => {
+    : availableTools[0]
+  const chooseRelation = (kind: RelationTool) => {
     setRelation(kind)
     adapter.current?.setRelation(kind)
+  }
+  const addPaletteLine = (line: PaletteLine, point?: { x: number; y: number }) => {
+    adapter.current?.addPaletteLine(line, point)
+    if (line === 'erAuto') chooseRelation(line)
   }
   const showProperties = () => {
     if (aiDocked) onShowProperties?.()
@@ -233,6 +288,14 @@ export function App({
   const [reopenAi, setReopenAi] = useState(false)
   const sidebarOpen = inspector || aiDocked
   const workspaceBody = useRef<HTMLDivElement>(null)
+  const inspectorPage = aiDocked ? 'ai' : propertyTab
+  const previousPage = useRef(inspectorPage)
+  useLayoutEffect(() => {
+    if (previousPage.current !== inspectorPage) {
+      previousPage.current = inspectorPage
+      revealChange(workspaceBody.current?.querySelector(inspectorPage === 'ai' ? '.ai-dock-slot' : '.properties-scroll'))
+    }
+  }, [inspectorPage])
   const sidebars = useSidebarWidths(workspaceBody)
   useEffect(() => {
     if (aiDocked) setInspector(true)
@@ -243,6 +306,8 @@ export function App({
   const [inkTool, setInkTool] = useState(false)
   const [inkStyle, setInkStyle] = useState<InkStyle>({ width: 3, brush: true })
   const inkButton = useRef<HTMLDivElement>(null)
+  const inkPanel = useRef<HTMLElement>(null)
+  const showInkPanel = useDisplayedMenu(inkTool || undefined, inkPanel)
   const closeInk = useCallback((restoreFocus = false) => {
     adapter.current?.setFreehand()
     setInkTool(false)
@@ -250,7 +315,17 @@ export function App({
   }, [])
   const [moreOpen, setMoreOpen] = useState(false)
   const saveStatus = useSyncExternalStore(autosave.subscribe, autosave.getSnapshot)
-  const [toast, setToast] = useState(initialWarning)
+  const savedAs = saveStatus === '已保存到本机' ? (managedSession?.isDraft ? 'draft' : 'drawing') : undefined
+  const previousSave = useRef(savedAs)
+  const saveIndicator = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    if (savedAs && savedAs !== previousSave.current) revealChange(saveIndicator.current)
+    previousSave.current = savedAs
+  }, [savedAs])
+  const [toast, setToast] = useState<{ text: string; error: boolean } | null>(() =>
+    initialWarning ? { text: initialWarning, error: true } : null,
+  )
+  const toastRef = useSuccessFeedback<HTMLDivElement>(toast)
   const [storageOpen, setStorageOpen] = useState(startup.status === 'protected'),
     [busy, setBusy] = useState(false)
   const [protection, setProtection] = useState(initialWarning)
@@ -264,6 +339,7 @@ export function App({
     selection: string[]
   } | null>(null)
   const exportTrigger = useRef<HTMLButtonElement>(null)
+  const storageTrigger = useRef<HTMLButtonElement | null>(null)
   const [context, setContext] = useState<{
     x: number
     y: number
@@ -273,20 +349,44 @@ export function App({
   const [modal, setModal] = useState<
       'samples' | 'help' | 'generation' | 'structure' | 'export' | 'import' | 'routing' | null
     >(null),
-    [exportMenu, setExportMenu] = useState(false),
-    [checking, setChecking] = useState(false)
+    [exportMenu, setExportMenu] = useState(false)
   const [routePreview, setRoutePreview] = useState<RouteOptimization>()
-  const routeTrigger = useRef<HTMLButtonElement>(null)
+  const contextPopup = useRef<HTMLDivElement>(null)
+  const displayedContext = useDisplayedMenu(context ?? undefined, contextPopup)
+  useEffect(() => {
+    if (!context) return
+    const dismissOutside = (event: PointerEvent) => {
+      if (!event.composedPath().includes(contextPopup.current!)) setContext(null)
+    }
+    document.addEventListener('pointerdown', dismissOutside, true)
+    return () => document.removeEventListener('pointerdown', dismissOutside, true)
+  }, [context])
+  const exportPopup = useRef<HTMLDivElement>(null)
+  const morePopup = useRef<HTMLDivElement>(null)
+  const showExportMenu = useDisplayedMenu(exportMenu || undefined, exportPopup)
+  const showMoreMenu = useDisplayedMenu(moreOpen || undefined, morePopup)
+  const moreTrigger = useRef<HTMLButtonElement>(null)
+  const returnDialogFocus = useRef(false)
+  useLayoutEffect(() => {
+    if (storageOpen || modal || !returnDialogFocus.current) return
+    returnDialogFocus.current = false
+    const trigger = storageTrigger.current
+    storageTrigger.current = null
+    const button = trigger?.isConnected ? trigger : moreTrigger.current
+    button?.focus({ preventScroll: true })
+  }, [storageOpen, modal])
   const closeRoutePreview = () => {
+    returnDialogFocus.current = true
     setModal(null)
     setRoutePreview(undefined)
-    requestAnimationFrame(() => routeTrigger.current?.focus())
   }
   const closeExport = useCallback(() => {
     setModal(null)
     setExportSnapshot(null)
   }, [])
-  const notify = useCallback((message: string) => setToast(message), [])
+  const notify = useCallback((text: string, kind: 'error' | 'success' = 'error') => {
+    setToast({ text, error: kind === 'error' })
+  }, [])
   const run = useCallback(
     (fn: () => unknown) => {
       try {
@@ -299,9 +399,14 @@ export function App({
     },
     [notify, busy, externalBusy, engine],
   )
+  const openStorage = (trigger: HTMLButtonElement | null) =>
+    run(() => {
+      storageTrigger.current = trigger
+      setStorageOpen(true)
+    })
   useEffect(() => {
     if (!toast) return
-    const timer = setTimeout(() => setToast(''), 5500)
+    const timer = setTimeout(() => setToast(null), 5500)
     return () => clearTimeout(timer)
   }, [toast])
   useEffect(() => {
@@ -312,9 +417,14 @@ export function App({
       notify,
       (id, laneId) => {
         engine.setSelection([id])
+        const node = engine.getSnapshot().document.nodes.find((item) => item.id === id)
+        if (!laneId && node && canEditCanvasLabel(node)) {
+          setInlineLabelId(id)
+          return
+        }
+        setInlineLabelId(undefined)
         if (aiPanelState.current.aiDocked) aiPanelState.current.onShowProperties?.()
         setInspector(true)
-        setChecking(false)
         setPropertyTab(laneId ? 'arrange' : 'text')
         setTimeout(() => {
           if (laneId)
@@ -325,6 +435,7 @@ export function App({
       setZoom,
       false,
       !!headerStart,
+      setEdgeEndEdit,
     )
     adapter.current = canvas
     if (managedSession)
@@ -401,8 +512,15 @@ export function App({
       if (busy || storageOpen || externalBusy || event.defaultPrevented) return
       const target = event.target instanceof HTMLElement ? event.target : undefined
       if (target?.closest('.document-tab-menu, .document-rename-dialog')) return
-      if (moreOpen && event.key === 'Escape') {
-        setMoreOpen(false)
+      if ((moreOpen || exportMenu) && event.key === 'Escape' && !event.isComposing) {
+        event.preventDefault()
+        if (moreOpen) {
+          setMoreOpen(false)
+          moreTrigger.current?.focus({ preventScroll: true })
+        } else {
+          setExportMenu(false)
+          exportTrigger.current?.focus({ preventScroll: true })
+        }
         return
       }
       if (context && event.key === 'Escape') {
@@ -411,9 +529,15 @@ export function App({
         return
       }
       if (modal) {
-        if (modal !== 'export' && modal !== 'routing' && event.key === 'Escape' && !event.isComposing) {
+        if (modal !== 'routing' && modal !== 'import' && event.key === 'Escape' && !event.isComposing) {
           event.preventDefault()
-          setModal(null)
+          // Focus can fall back to the page. Let the open dialog run its own exit and close guards.
+          workspaceBody.current
+            ?.closest('.app-shell')
+            ?.querySelector<HTMLButtonElement>(
+              '[data-dialog-phase="open"] :is([data-close-draft], [data-close-reference], [data-close-export])',
+            )
+            ?.click()
         }
         return
       }
@@ -501,6 +625,7 @@ export function App({
     externalBusy,
     context,
     moreOpen,
+    exportMenu,
     onSaveDrawing,
     managedSession,
     startup.status,
@@ -511,26 +636,15 @@ export function App({
     edges = doc.edges.filter((e) => state.selection.includes(e.id))
   const selectedNode = state.selection.length === 1 ? nodes[0] : undefined,
     selectedEdge = state.selection.length === 1 ? edges[0] : undefined
+  const inlineNode = selectedNode?.id === inlineLabelId ? selectedNode : undefined
+  const selectedHref = selectedNode?.kind === 'hyperlink' && selectedNode.href ? webLink(selectedNode.href) : undefined
   const spreadable = edges.length > 0 &&
     edges.every((edge) => !edge.pendingRelation && edge.messageY === undefined && edge.routing !== 'curve')
   const spreadSelectedLines = () => {
     engine.flushEdit()
     engine.commit('拉开连线间距', (draft) => separateAiLines(draft, edges.map(({ id }) => id)))
   }
-  const parentId = doc.dfdContext?.parentDiagramId
-  const [checkedParent, setCheckedParent] = useState<{ id: string; document: Diagram | null }>()
-  useEffect(() => {
-    if (!parentId || !readRelatedDiagram || parentId === doc.id) return
-    let active = true
-    void readRelatedDiagram(parentId).then(
-      (document) => { if (active) setCheckedParent({ id: parentId, document }) },
-      () => { if (active) setCheckedParent({ id: parentId, document: null }) },
-    )
-    return () => { active = false }
-  }, [checking, doc.id, parentId, readRelatedDiagram])
-  const parent = parentId && parentId === checkedParent?.id ? checkedParent.document : undefined
-  const issues = useMemo(() => inspectDrawing(doc, parent), [doc, parent])
-  const routingUnavailable = checking ? routeOptimizationUnavailable(doc) : undefined
+  const routingUnavailable = moreOpen ? routeOptimizationUnavailable(doc) : undefined
   const exportFile = async (format: 'source' | 'svg' | 'png') => {
     setExportMenu(false)
     try {
@@ -542,7 +656,7 @@ export function App({
         if (managedSession) managedSession.downloadedRevision = snapshot.revision
       } else if (format === 'svg') exportSvg(snapshot, adapter.current?.edgePaths() ?? {}, preferences.export)
       else await exportPng(snapshot, adapter.current?.edgePaths() ?? {}, preferences.export)
-      notify('文件已生成，请查看浏览器下载列表')
+      notify('文件已生成，请查看浏览器下载列表', 'success')
     } catch (error) {
       notify(error instanceof Error ? error.message : '导出失败')
     }
@@ -576,12 +690,7 @@ export function App({
     }
   }
   return (
-    <div
-      className={`app-shell ${headerStart ? 'studio-shell' : ''}`}
-      onPointerDown={() => {
-        if (context) setContext(null)
-      }}
-    >
+    <div className={`app-shell ${headerStart ? 'studio-shell' : ''}`}>
       <header
         className={`app-header ${headerStart ? 'studio-titlebar' : ''}`}
         inert={storageOpen || !!modal || busy}
@@ -615,7 +724,7 @@ export function App({
           </>
         )}
         <div className="header-actions">
-          <span className={`save-state ${saveStatus.includes('失败') ? 'failed' : ''}`}>
+          <span ref={saveIndicator} className={`save-state ${saveStatus.includes('失败') ? 'failed' : ''}`}>
             <span aria-hidden="true" />
             {managedSession?.isDraft && autosave.enabled
               ? saveStatus === '已保存到本机'
@@ -646,7 +755,7 @@ export function App({
                 <FolderOpen size={15} />
                 打开
               </button>
-              <button className="button quiet storage-button" onClick={() => run(() => setStorageOpen(true))}>
+              <button className="button quiet storage-button" onClick={(event) => openStorage(event.currentTarget)}>
                 本机存档
               </button>
             </>
@@ -666,17 +775,21 @@ export function App({
               <span className="studio-action-label">导出</span>
               <ChevronDown size={13} aria-hidden="true" />
             </button>
-            {exportMenu && (
+            {showExportMenu && (
               <>
                 <button
                   className="menu-dismiss"
                   aria-label="关闭导出菜单"
+                  hidden={!exportMenu}
                   tabIndex={-1}
                   onClick={() => setExportMenu(false)}
                 />
                 <div
                   id="studio-export-options"
                   className="dropdown export-dropdown"
+                  ref={exportPopup}
+                  data-menu-open={exportMenu}
+                  inert={!exportMenu}
                   role="group"
                   aria-label="导出选项"
                 >
@@ -724,7 +837,7 @@ export function App({
               ? '保存失败，当前修改仍保留在窗口中，请重试或下载源文件。'
               : protection || '此窗口自动保存已关闭，可继续编辑并下载源文件。'}
           </span>
-          <button onClick={() => setStorageOpen(true)}>本机存档</button>
+          <button onClick={(event) => openStorage(event.currentTarget)}>本机存档</button>
           {autosave.enabled && <button onClick={() => void autosave.flush()}>重试保存</button>}
           {!lease.writable && (
             <button onClick={() => run(() => window.location.reload())}>重新读取并接管</button>
@@ -780,8 +893,10 @@ export function App({
               >
                 <PenLine size={16} aria-hidden="true" />
               </Tool>
-              {inkTool && (
+              {showInkPanel && (
                 <FreehandTools
+                  panelRef={inkPanel}
+                  open={inkTool}
                   engine={engine}
                   style={inkStyle}
                   onChange={setInkStyle}
@@ -808,7 +923,7 @@ export function App({
             variant="toolbar"
             label="新连线的关系类型"
             value={relation}
-            options={definition.relations.map((value) => ({ value, label: relationNames[value] }))}
+            options={availableTools.map((value) => ({ value, label: relationToolName(value) }))}
             onChange={chooseRelation}
             preview={(kind) => <RelationIcon kind={kind} />}
           />
@@ -821,19 +936,33 @@ export function App({
               <FilePlus2 size={iconsize} />
             </Tool>
           )}
+          <div className="zoom-control" role="group" aria-label="画布缩放">
+            <Tool title="缩小" onClick={() => adapter.current?.zoom(-0.1)}>
+              <Minus size={14} />
+            </Tool>
+            <ZoomPercentage zoom={zoom} onApply={(scale) => adapter.current?.zoomTo(scale)} />
+            <Tool title="放大" onClick={() => adapter.current?.zoom(0.1)}>
+              <Plus size={14} />
+            </Tool>
+            <i aria-hidden="true" />
+            <Tool title="适应画布" onClick={() => adapter.current?.fit()}>
+              <Maximize size={15} />
+            </Tool>
+          </div>
           <div className="export-wrap studio-more">
-            <Tool title="更多操作" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>
+            <Tool ref={moreTrigger} title="更多操作" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}>
               <MoreHorizontal size={17} />
             </Tool>
-            {moreOpen && (
+            {showMoreMenu && (
               <>
                 <button
                   className="menu-dismiss"
                   aria-label="关闭更多操作"
+                  hidden={!moreOpen}
                   tabIndex={-1}
                   onClick={() => setMoreOpen(false)}
                 />
-                <div className="dropdown">
+                <div ref={morePopup} className="dropdown" data-menu-open={moreOpen} inert={!moreOpen}>
                   <button
                     onClick={() => {
                       setMoreOpen(false)
@@ -845,7 +974,7 @@ export function App({
                   <button
                     onClick={() => {
                       setMoreOpen(false)
-                      run(() => setStorageOpen(true))
+                      openStorage(moreTrigger.current)
                     }}
                   >
                     本机存档
@@ -868,6 +997,17 @@ export function App({
                       保存为模板
                     </button>
                   )}
+                  <button
+                    disabled={!!routingUnavailable}
+                    title={routingUnavailable}
+                    onClick={() => run(() => {
+                      setRoutePreview(buildRouteOptimization(engine.getSnapshot().document))
+                      setMoreOpen(false)
+                      setModal('routing')
+                    })}
+                  >
+                    整图走线优化
+                  </button>
                   {doc.diagramType === 'usecase' && (
                     <>
                       <button
@@ -957,25 +1097,38 @@ export function App({
         inert={storageOpen || !!modal || busy}
       >
         <aside className="left-panel" id="studio-library" aria-label="图形库">
-          <div className="library-content">
-            <ShapeLibrary
-              type={doc.diagramType}
-              onNode={(kind, type) => run(() => adapter.current?.addNode(kind, undefined, type))}
-              onDragKind={(kind) => {
-                draggedKind.current = kind
-                if (!kind) adapter.current?.clearPalettePreview()
-              }}
-              onAddLine={(line) => run(() => adapter.current?.addPaletteLine(line))}
-              onDragLine={(line) => {
-                draggedLine.current = line
-                if (!line) adapter.current?.clearPalettePreview()
-              }}
-              canAddActivation={selectedNode?.kind === 'lifeline' && !selectedNode.locked}
-              onAddActivation={() => {
-                if (selectedNode?.kind === 'lifeline') run(() => engine.addActivation(selectedNode.id))
-              }}
-            />
-            {isSequenceRelation(relation) && (
+          <ShapeLibrary
+            type={doc.diagramType}
+            selection={preferences.shapeLibraries}
+            onApply={(shapeLibraries) => changePreferences({ shapeLibraries })}
+            blank={!doc.nodes.length && !doc.edges.length && !doc.dfdContext && !doc.dfdLevel}
+            dfdNotation={dfdNotationIn(doc)}
+            onNode={(kind, type, preset) => run(() => adapter.current?.addNode(kind, undefined, type, preset))}
+            onDragShape={(shape) => {
+              draggedShape.current = shape
+              if (!shape) adapter.current?.clearPalettePreview()
+            }}
+            onAddLine={(line) => run(() => addPaletteLine(line))}
+            onDragLine={(line) => {
+              draggedLine.current = line
+              if (!line) adapter.current?.clearPalettePreview()
+            }}
+            canAddActivation={selectedNode?.kind === 'lifeline' && !selectedNode.locked}
+            onAddActivation={() => {
+              if (selectedNode?.kind === 'lifeline') run(() => engine.addActivation(selectedNode.id))
+            }}
+            canAddNumberedMessage={selectedEdge?.kind === 'communicationLink' && (selectedEdge.messages?.length ?? 0) < 24}
+            onAddNumberedMessage={() => {
+              if (selectedEdge?.kind !== 'communicationLink') return
+              run(() => {
+                engine.addCommunicationMessage(selectedEdge.id)
+                if (aiDocked) onShowProperties?.()
+                setInspector(true)
+                setPropertyTab('text')
+              })
+            }}
+          >
+            {relation !== 'erAuto' && isSequenceRelation(relation) && (
               <MessageComposer
                 doc={doc}
                 engine={engine}
@@ -984,7 +1137,7 @@ export function App({
                 selectedMessage={selectedEdge?.messageY !== undefined ? selectedEdge : undefined}
               />
             )}
-          </div>
+          </ShapeLibrary>
         </aside>
         <main className="main-area">
           {headerStart && <SidebarResizeHandle {...sidebars.handle('left')} />}
@@ -1027,11 +1180,11 @@ export function App({
                     })
                     return
                   }
-                  const kind = draggedKind.current
-                  if (!kind || !event.dataTransfer.types.includes(paletteDragType)) return
+                  const shape = draggedShape.current
+                  if (!shape || !event.dataTransfer.types.includes(paletteDragType)) return
                   event.preventDefault()
                   event.dataTransfer.dropEffect = 'copy'
-                  adapter.current?.showPalettePreview(kind, { x: event.clientX, y: event.clientY })
+                  adapter.current?.showPalettePreview(shape.kind, { x: event.clientX, y: event.clientY }, shape.preset)
                 }}
                 onDragLeave={(event) => {
                   if (
@@ -1047,23 +1200,37 @@ export function App({
                     adapter.current?.clearPalettePreview()
                     if (!line) return
                     event.preventDefault()
-                    run(() => adapter.current?.addPaletteLine(line, { x: event.clientX, y: event.clientY }))
+                    run(() => addPaletteLine(line, { x: event.clientX, y: event.clientY }))
                     return
                   }
                   if (!event.dataTransfer.types.includes(paletteDragType)) return
                   event.preventDefault()
-                  const kind = event.dataTransfer.getData(paletteDragType) as NodeKind
-                  const group = event.dataTransfer.getData(paletteGroupDragType)
-                  const type =
-                    (Object.keys(diagramDefinitions) as (keyof typeof diagramDefinitions)[]).find(
-                      (value) => value === group && diagramDefinitions[value].nodes.includes(kind),
-                    ) ?? paletteDiagramType(kind)
-                  if (type)
-                    run(() => adapter.current?.addNode(kind, { x: event.clientX, y: event.clientY }, type))
-                  draggedKind.current = null
+                  const shape = draggedShape.current
+                  draggedShape.current = null
+                  if (shape?.kind === event.dataTransfer.getData(paletteDragType))
+                    run(() => adapter.current?.addNode(shape.kind, { x: event.clientX, y: event.clientY }, shape.type, shape.preset))
                   adapter.current?.clearPalettePreview()
                 }}
               />
+              {inlineNode && adapter.current && (
+                <CanvasLabelEditor
+                  key={inlineNode.id}
+                  node={inlineNode}
+                  canvas={adapter.current}
+                  engine={engine}
+                  onFinish={() => setInlineLabelId((id) => id === inlineNode.id ? undefined : id)}
+                />
+              )}
+              {edgeEndEdit && selectedEdge?.id === edgeEndEdit.id && adapter.current && (
+                <EdgeEndLabelEditor
+                  key={edgeEndEdit.id + edgeEndEdit.field}
+                  edit={edgeEndEdit}
+                  edge={selectedEdge}
+                  canvas={adapter.current}
+                  engine={engine}
+                  onFinish={() => setEdgeEndEdit((current) => current === edgeEndEdit ? undefined : current)}
+                />
+              )}
             </div>
             {!doc.nodes.length && !doc.edges.length && (
               <div className="empty-state">
@@ -1072,21 +1239,6 @@ export function App({
                 <p>点击或拖入左侧的图形</p>
               </div>
             )}
-            <div className="canvas-bottom">
-              <div className="zoom-control">
-                <Tool title="缩小" onClick={() => adapter.current?.zoom(-0.1)}>
-                  <Minus size={14} />
-                </Tool>
-                <span>{Math.round(zoom * 100)}%</span>
-                <Tool title="放大" onClick={() => adapter.current?.zoom(0.1)}>
-                  <Plus size={14} />
-                </Tool>
-                <i />
-                <Tool title="适应画布" onClick={() => adapter.current?.fit()}>
-                  <Maximize size={15} />
-                </Tool>
-              </div>
-            </div>
           </div>
         </main>
         <aside
@@ -1100,10 +1252,7 @@ export function App({
                   ref={propertiesTab}
                   type="button"
                   aria-pressed={!aiDocked}
-                  onClick={() => {
-                    setChecking(false)
-                    showProperties()
-                  }}
+                  onClick={showProperties}
                 >
                   属性
                 </button>
@@ -1120,7 +1269,7 @@ export function App({
                 )}
               </div>
             ) : (
-              <strong>{checking ? '图形检查' : '属性'}</strong>
+              <strong>属性</strong>
             )}
             <div className="studio-inspector-actions">
               {aiDocked && <div ref={aiActionsRef} className="ai-dock-actions" />}
@@ -1155,7 +1304,7 @@ export function App({
             </div>
           </div>
           <div className="ai-dock-slot" ref={aiDockRef} hidden={!aiDocked} />
-          {!aiDocked && !checking && ((selectedNode && selectedNode.kind !== 'freehand') || selectedEdge) && (
+          {!aiDocked && ((selectedNode && selectedNode.kind !== 'freehand') || selectedEdge) && (
             <div className="selection-property-tabs" role="group" aria-label="所选元素属性">
               {(
                 [
@@ -1176,47 +1325,7 @@ export function App({
             </div>
           )}
           <div className="properties-scroll" hidden={aiDocked}>
-            {checking ? (
-              <div className="checks">
-                <button
-                  ref={routeTrigger}
-                  className="button"
-                  type="button"
-                  disabled={!!routingUnavailable}
-                  aria-describedby={routingUnavailable ? 'route-optimization-unavailable' : undefined}
-                  onClick={() => run(() => {
-                    setRoutePreview(buildRouteOptimization(engine.getSnapshot().document))
-                    setModal('routing')
-                  })}
-                >
-                  整图走线优化
-                </button>
-                {routingUnavailable && <p className="subtle" id="route-optimization-unavailable">{routingUnavailable}</p>}
-                <p className="subtle">提示仅供核对，不影响保存。</p>
-                {issues.length === 0 ? (
-                  <div className="check-success">
-                    <Check size={26} />
-                    <h3>基础结构检查通过</h3>
-                    <p>可以继续检查关系含义与排版。</p>
-                  </div>
-                ) : (
-                  issues.map((issue, index) => (
-                    <button
-                      key={index}
-                      onClick={() =>
-                        run(() => {
-                          engine.setSelection(issue.ids ?? [issue.id])
-                          adapter.current?.focus(issue.ids ?? [issue.id])
-                        })
-                      }
-                    >
-                      <span className={issue.severity} />
-                      {issue.message}
-                    </button>
-                  ))
-                )}
-              </div>
-            ) : selectedNode?.kind === 'freehand' ? (
+            {selectedNode?.kind === 'freehand' ? (
               <FreehandProperties key={selectedNode.id} node={selectedNode} engine={engine} />
             ) : selectedNode ? (
               <NodeProperties
@@ -1292,7 +1401,7 @@ export function App({
                         onClick={() => run(() => engine.connect(nodes[0].id, nodes[1].id, relation))}
                       >
                         <Link2 size={14} />
-                        连接：{relationNames[relation]}
+                        连接：{relationToolName(relation)}
                       </button>
                     )}
                   <p className="subtle">连接方向按选择顺序：先起点，后终点。</p>
@@ -1307,7 +1416,7 @@ export function App({
             ) : (
               <div className="inspector-empty">选择图形或连线</div>
             )}
-            {!checking && !nodes.length && spreadable && (propertyTab === 'arrange' || edges.length > 1) && (
+            {!nodes.length && spreadable && (propertyTab === 'arrange' || edges.length > 1) && (
               <section className="property-section">
                 <button className="button" type="button" onClick={() => run(spreadSelectedLines)}>拉开连线间距</button>
               </section>
@@ -1321,32 +1430,11 @@ export function App({
           <button
             className={grid ? 'enabled' : ''}
             aria-pressed={grid}
+            title="网格"
             onClick={() => changePreferences({ grid: !grid })}
           >
-            <Grid2X2 size={13} />
-            网格
-          </button>
-          <button
-            className={snap ? 'enabled' : ''}
-            aria-pressed={snap}
-            onClick={() => changePreferences({ snap: !snap })}
-          >
-            <Magnet size={13} />
-            吸附
-          </button>
-          <button
-            onClick={() =>
-              run(() => {
-                setChecking(!checking || aiDocked)
-                showProperties()
-              })
-            }
-          >
-            <ScanLine size={13} />
-            检查
-            {issues.filter((i) => i.severity === 'warning').length > 0 && (
-              <b>{issues.filter((i) => i.severity === 'warning').length}</b>
-            )}
+            <Grid2X2 size={13} aria-hidden="true" />
+            <span className="canvas-status-label">网格</span>
           </button>
         </div>
       </footer>
@@ -1362,8 +1450,11 @@ export function App({
           try {
             const plan = await readImportFile(source, false)
             engine.flushEdit()
-            setImportPlan(plan)
-            setModal('import')
+            if (onRequestImport) onRequestImport(plan)
+            else {
+              setImportPlan(plan)
+              setModal('import')
+            }
           } catch (error) {
             notify(error instanceof Error ? error.message : '文件打开失败')
           } finally {
@@ -1382,7 +1473,8 @@ export function App({
             if (managedSession) managedSession.downloadedRevision = engine.getSnapshot().document.revision
           }}
           onClose={() => {
-            if (!busy) setStorageOpen(false)
+            returnDialogFocus.current = true
+            setStorageOpen(false)
           }}
         />
       )}
@@ -1392,9 +1484,9 @@ export function App({
         </div>
       )}
       {toast && (
-        <div role="status" className="toast">
-          <span>{toast}</span>
-          <button aria-label="关闭提示" onClick={() => setToast('')}>
+        <div ref={toastRef} role="status" className="toast">
+          <span>{toast.text}</span>
+          <button aria-label="关闭提示" onClick={() => setToast(null)}>
             <X size={14} />
           </button>
         </div>
@@ -1411,7 +1503,10 @@ export function App({
           onCreate={onCreateCandidate}
           onOpenCreated={onOpenCreated}
           protectedStorage={startup.status === 'protected' && !!protection}
-          onClose={() => setModal(null)}
+          onClose={() => {
+            setModal(null)
+            requestAnimationFrame(() => moreTrigger.current?.focus({ preventScroll: true }))
+          }}
           onApply={(candidate, baseline) => {
             if (busy || adapter.current?.active) throw new Error('请先结束当前画布操作')
             if (startup.status === 'protected' && protection) throw new Error('请先处理受保护的本机存档')
@@ -1421,7 +1516,7 @@ export function App({
               baseline,
             )
             requestAnimationFrame(() => adapter.current?.fit())
-            notify('结构图已应用，可撤销返回原图；保存状态请查看顶部提示')
+            notify('结构图已应用，可撤销返回原图；保存状态请查看顶部提示', 'success')
           }}
         />
       )}
@@ -1433,14 +1528,17 @@ export function App({
             setStructureEdit(edit)
             if (managedSession) managedSession.structureEdit = edit
           }}
-          onClose={() => setModal(null)}
+          onClose={(applied) => {
+            if (applied) setStructureEdit(null)
+            setModal(null)
+            requestAnimationFrame(() => moreTrigger.current?.focus({ preventScroll: true }))
+          }}
           protectedStorage={startup.status === 'protected' && !!protection}
           onOpenCreated={
             onOpenCreated
               ? async (id) => {
                   await onOpenCreated(id)
                   if (managedSession) managedSession.structureEdit = undefined
-                  setStructureEdit(null)
                 }
               : undefined
           }
@@ -1448,16 +1546,14 @@ export function App({
             if (busy || externalBusy || adapter.current?.active) throw Error('请先完成当前画布操作')
             if (startup.status === 'protected' && protection) throw Error('请先处理受保护的本机存档')
             applyExisting(engine, structureEdit, candidate)
-            setStructureEdit(null)
             if (managedSession) managedSession.structureEdit = undefined
-            notify('结构修改已应用，可一次撤销；保存状态请查看顶部提示')
+            notify('结构修改已应用，可一次撤销；保存状态请查看顶部提示', 'success')
           }}
           onCreate={
             lease.writable && onCreateExisting
               ? async (candidate) => {
                   await onCreateExisting(candidate, structureEdit)
                   if (managedSession) managedSession.structureEdit = undefined
-                  setStructureEdit(null)
                 }
               : undefined
           }
@@ -1479,21 +1575,26 @@ export function App({
           onApply={() => {
             if (busy || externalBusy || adapter.current?.active) throw Error('请先完成当前画布操作')
             if (startup.status === 'protected' && protection) throw Error('请先处理受保护的本机存档')
-            if (applyRouteOptimization(engine, routePreview)) notify('已应用走线优化，可一次撤销')
-            closeRoutePreview()
+            if (applyRouteOptimization(engine, routePreview)) notify('已应用走线优化，可一次撤销', 'success')
           }}
         />
       )}
-      {context && (
+      {displayedContext && (
         <div
           className="canvas-context-menu"
+          ref={contextPopup}
+          data-menu-open={!!context}
+          inert={!context}
           role="menu"
-          style={{ left: context.x, top: context.y }}
+          style={{ left: displayedContext.x, top: displayedContext.y }}
           onPointerDown={(e) => e.stopPropagation()}
         >
           {[
-            ...(context.cell
+            ...(displayedContext.cell
               ? ([
+                  ...(selectedHref
+                    ? [['打开链接', () => window.open(selectedHref, '_blank', 'noopener,noreferrer'), false] as const]
+                    : []),
                   ...(selectedEdge?.messageY !== undefined
                     ? [['在此后留出一行', () => engine.insertMessageGap(selectedEdge.id), false] as const]
                     : []),
@@ -1517,13 +1618,14 @@ export function App({
                   ['删除选中对象', () => engine.removeSelection(), false],
                 ] as const)
               : []),
-            ['粘贴到此处', () => engine.paste(context.point), !engine.canPaste] as const,
+            ['粘贴到此处', () => engine.paste(displayedContext.point), !engine.canPaste] as const,
           ].map(([label, fn, disabled]) => (
             <button
               key={label}
               role="menuitem"
               disabled={disabled}
               onClick={() => {
+                if (!context) return
                 run(fn)
                 setContext(null)
               }}
@@ -1536,128 +1638,35 @@ export function App({
       {modal === 'import' && importPlan && (
         <ImportDialog
           plan={importPlan}
-          count={importState?.count}
-          tabs={importState?.tabs}
           close={() => {
+            returnDialogFocus.current = true
             setImportPlan(null)
             setModal(null)
           }}
           commit={async () => {
             engine.flushEdit()
-            if (onImport) await onImport(importPlan.documents[0])
-            else {
-              engine.replace(importPlan.documents[0], '打开源文件')
-              requestAnimationFrame(() => adapter.current?.fit())
-            }
+            engine.replace(importPlan.documents[0], '打开源文件')
+            requestAnimationFrame(() => adapter.current?.fit())
           }}
         />
       )}
-      {modal &&
-        modal !== 'generation' &&
-        modal !== 'structure' &&
-        modal !== 'export' &&
-        modal !== 'routing' &&
-        modal !== 'import' && (
-          <div
-            className="modal-backdrop"
-            onMouseDown={(event) => {
-              if (event.target === event.currentTarget) setModal(null)
-            }}
-          >
-            <div
-              className="modal"
-              role="dialog"
-              aria-modal="true"
-              aria-label={modal === 'samples' ? '选择示例' : '操作指南'}
-            >
-              <button className="modal-close tool" aria-label="关闭对话框" onClick={() => setModal(null)}>
-                <X size={19} />
-              </button>
-              {modal === 'samples' ? (
-                <>
-                  <span className="eyebrow">START WITH A TEMPLATE</span>
-                  <h2>从一张清晰的图开始</h2>
-                  <p>载入后可自由编辑，原图可以通过撤销恢复。</p>
-                  <div className="sample-options">
-                    {(doc.diagramType === 'usecase'
-                      ? [
-                          { title: '校园二手交易平台', note: '学生用户 · 管理员', create: campusSample },
-                          { title: '银行应用', note: '包含 · 扩展 · 泛化', create: bankSample },
-                        ]
-                      : umlTemplates
-                          .filter((t) => doc.diagramType === 'free' || t.type === doc.diagramType)
-                          .map((t) => ({
-                            title: t.title,
-                            note: diagramDefinitions[t.type].name,
-                            create: t.create,
-                          }))
-                    ).map((sample) => (
-                      <button
-                        key={sample.title}
-                        onClick={() =>
-                          run(() => {
-                            const sampleDoc = sample.create()
-                            engine.replace(managedSession ? { ...sampleDoc, id: doc.id } : sampleDoc)
-                            setModal(null)
-                            requestAnimationFrame(() => adapter.current?.fit())
-                          })
-                        }
-                      >
-                        <div className="actual-template-thumbnail">
-                          <img
-                            src={
-                              'data:image/svg+xml;charset=utf-8,' +
-                              encodeURIComponent(renderSvg(sample.create()).svg)
-                            }
-                            alt={sample.title}
-                          />
-                        </div>
-                        <strong>{sample.title}</strong>
-                        <small>{sample.note}</small>
-                      </button>
-                    ))}
-                  </div>
-                </>
-              ) : (
-                <>
-                  <span className="eyebrow">A LITTLE HELP</span>
-                  <h2>画布操作指南</h2>
-                  <div className="help-list">
-                    {[
-                      ['添加图形', '点击左侧图形，或拖拽到画布。'],
-                      ['移动与缩放', '拖动图形调整位置；选中后拖动四角缩放。锁定位置后不能移动或缩放。'],
-                      [
-                        '创建关系',
-                        '在左侧点击或拖入 UML 连线后，可拖动两端接到图形。也可在顶部选关系类型，再从图形的连接点拉线。',
-                      ],
-                      [
-                        '调整连线',
-                        '从左侧拖入自由线条。选中后拖动蓝色端点，靠近图形时吸附，拖回空白处时解除连接。按住 Alt 拖动线段可新增折点。',
-                      ],
-                      [
-                        '系统边界',
-                        '在边界内添加的用例自动归属该系统。已有用例可在右侧设置归属。移动系统边界会带动内部用例。',
-                      ],
-                      [
-                        '画布导航',
-                        '滚轮以指针位置为中心缩放。按住鼠标中键拖动画布，或按住空格拖动空白区域。',
-                      ],
-                      [
-                        '保存与备份',
-                        '自动保存到当前浏览器。Ctrl / ⌘ + S 下载可编辑源文件，清理浏览器数据前请先备份。',
-                      ],
-                    ].map(([title, description]) => (
-                      <div key={title}>
-                        <strong>{title}</strong>
-                        <p>{description}</p>
-                      </div>
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-        )}
+      {(modal === 'samples' || modal === 'help') && (
+        <ReferenceDialog
+          view={modal}
+          diagramType={doc.diagramType}
+          onClose={() => {
+            returnDialogFocus.current = true
+            setModal(null)
+          }}
+          onLoad={(sample, onLoaded) =>
+            run(() => {
+              engine.replace(managedSession ? { ...sample, id: doc.id } : sample)
+              onLoaded()
+              requestAnimationFrame(() => adapter.current?.fit())
+            })
+          }
+        />
+      )}
     </div>
   )
 }

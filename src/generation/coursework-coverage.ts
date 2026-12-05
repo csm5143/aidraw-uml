@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { canConnectDfd, inspectDfd } from '../core/dfd'
-import { chenCardinalities, erCardinalities } from '../core/er'
+import { chenCardinalities, erCardinalities, erCardinalityKey } from '../core/er'
 import { makeEdge, newId, type Diagram } from '../core/model'
 import { buildLocalEdit, type LocalCandidate, type localOperationsSchema } from './ai-local-edit'
 import { listedDfdFlowLines } from './dfd-draft'
@@ -303,7 +303,7 @@ export function inspectCourseworkCoverage(doc: Diagram, requirements: Coursework
       const [{ edge, end }] = matches
       const field = `${end}Multiplicity` as const
       const current = edge[field]
-      if (current === value) return []
+      if (current && erCardinalityKey(current, edge.kind) === erCardinalityKey(value, edge.kind)) return []
       if (current)
         return [
           { index, cells: [edge.id], message: `${subject}标为 ${current}，题面写的是 ${value}，请核对。` },

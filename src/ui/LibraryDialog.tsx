@@ -1,10 +1,12 @@
 import { ImportDialog } from './ImportDialog'
+import { useDialogExit } from './useDialogExit'
+import { useViewChange } from './change-feedback'
 import { readImportFile, ImportCommittedError, type ImportPlan } from '../persistence/import'
 import { umlTemplates } from '../core/uml-samples'
 import { diagramDefinitions } from '../core/uml'
 import { emptyDiagram, type Diagram, type DiagramType } from '../core/model'
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { ChevronDown, FileText, Layers, Search, Trash2, X } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { ChevronDown, Copy, FileText, Folder, FolderOpen, Layers, Pencil, Search, Trash2, X } from 'lucide-react'
 import { WorkspaceSession } from '../workspace/session'
 import { compileSpec } from '../generation/compile'
 import { generationCases } from '../generation/catalogue'
@@ -29,8 +31,15 @@ function LibraryCard({
 }) {
   return (
     <article>
-      <strong>{title}</strong>
-      <small>{meta}</small>
+      <div className="library-card-heading">
+        <span className="library-item-icon">
+          <FileText size={18} aria-hidden="true" />
+        </span>
+        <div>
+          <strong title={title}>{title}</strong>
+          <small>{meta}</small>
+        </div>
+      </div>
       {note && <p>{note}</p>}
       <div className="library-card-actions">{children}</div>
     </article>
@@ -47,7 +56,7 @@ export function LibraryDialog({
   initialTab?: 'diagrams' | 'templates'
 }) {
   const state = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot)
-  const [tab, setTab] = useState<'diagrams' | 'trash' | 'templates'>(initialTab),
+  const [tab, setTab] = useState<'diagrams' | 'templates'>(initialTab),
     [query, setQuery] = useState(''),
     [type, setType] = useState<DiagramType | ''>(''),
     [error, setError] = useState(''),
@@ -56,10 +65,15 @@ export function LibraryDialog({
     [preview, setPreview] = useState<{ document: Diagram; warnings: string[] } | null>(null)
   const [importPlan, setImportPlan] = useState<ImportPlan | null>(null)
   const file = useRef<HTMLInputElement>(null),
+    importTrigger = useRef<HTMLButtonElement>(null),
     dialog = useRef<HTMLDivElement>(null),
-    previewTrigger = useRef<string | null>(null),
+    previewTrigger = useRef<{ id: string; scrollTop: number } | null>(null),
+    list = useRef<HTMLDivElement>(null),
     composing = useRef(false),
     alive = useRef(true)
+  const { closing, dismiss } = useDialogExit(dialog)
+  useViewChange(dialog, preview ? 'preview' : tab, '.library-content-area, .library-template-preview')
+  const closeLibrary = () => dismiss(onClose)
   useEffect(() => {
     alive.current = true
     const prior = document.activeElement as HTMLElement
@@ -74,15 +88,17 @@ export function LibraryDialog({
       prior?.focus()
     }
   }, [workspace])
-  useEffect(() => {
-    if (!importPlan) dialog.current?.querySelector<HTMLElement>('button')?.focus()
+  const wasImporting = useRef(false)
+  useLayoutEffect(() => {
+    if (!importPlan && wasImporting.current) importTrigger.current?.focus({ preventScroll: true })
+    wasImporting.current = !!importPlan
   }, [importPlan])
-  useEffect(() => {
-    if (preview) dialog.current?.querySelector<HTMLElement>('h2')?.focus()
+  useLayoutEffect(() => {
+    if (preview) dialog.current?.querySelector<HTMLElement>('h2')?.focus({ preventScroll: true })
     else if (previewTrigger.current !== null) {
-      dialog.current
-        ?.querySelector<HTMLElement>(`[data-template="${CSS.escape(previewTrigger.current)}"]`)
-        ?.focus()
+      const { id, scrollTop } = previewTrigger.current
+      if (list.current) list.current.scrollTop = scrollTop
+      list.current?.querySelector<HTMLElement>(`[data-template="${CSS.escape(id)}"]`)?.focus({ preventScroll: true })
       previewTrigger.current = null
     }
   }, [preview])
@@ -111,30 +127,92 @@ export function LibraryDialog({
       setError('请先完成输入法组词')
       return
     }
-    if (!working && !state.busy) onClose()
+    if (!working && !state.busy) closeLibrary()
   }
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
   const search = query.trim().toLocaleLowerCase()
   const matches = (title: string, kind?: DiagramType) =>
     (!type || type === kind) &&
     (title.toLocaleLowerCase().includes(search) || (!!kind && diagramDefinitions[kind].name.includes(search)))
-  const inTrash = tab === 'trash'
   const diagrams = state.items.filter(
     (item) =>
-      Boolean(item.trashedAt) === inTrash &&
+      !item.trashedAt &&
       (matches(item.title, item.diagramType) ||
         (!!item.collection && matches(item.collection.title, item.diagramType))),
   )
-  const diagramGroups = new Map<string, typeof diagrams>()
+  const folders = new Map<string, typeof diagrams>()
+  const standalone: typeof diagrams = []
   for (const item of diagrams) {
-    const key = !inTrash && item.collection ? `collection:${item.collection.id}` : item.id
-    const group = diagramGroups.get(key)
-    if (group) group.push(item)
-    else diagramGroups.set(key, [item])
+    if (item.collection) {
+      const folder = folders.get(item.collection.id)
+      if (folder) folder.push(item)
+      else folders.set(item.collection.id, [item])
+    } else standalone.push(item)
   }
-  const localTemplates = templates.filter(
-    (item) => Boolean(item.trashedAt) === inTrash && matches(item.title, item.document.diagramType),
-  )
+  const diagramCard = (item: (typeof diagrams)[number]) => {
+    const kind = item.diagramType ? diagramDefinitions[item.diagramType].name : '受保护图纸'
+    const date = formatDate(item.updatedAt)
+    return (
+      <LibraryCard
+        key={item.id}
+        title={item.title}
+        meta={[kind, date].filter(Boolean).join(' · ')}
+        note={item.protected ? (item.unavailable ?? '原始记录受保护') : undefined}
+      >
+        <button
+          className="button library-open-diagram"
+          disabled={working || state.busy || !!item.unavailable}
+          onClick={() =>
+            void run(async () => {
+              await workspace.open(item.id)
+              closeLibrary()
+            })
+          }
+        >
+          打开
+        </button>
+        <div className="library-card-tools">
+          <button
+            className="tool"
+            aria-label="复制图纸"
+            title="复制图纸"
+            disabled={working || state.busy || item.protected}
+            onClick={() =>
+              void run(async () => {
+                const doc = await workspace.readDiagramForReview(item.id)
+                await workspace.create({ ...doc, title: doc.title.slice(0, 96) + ' 副本' })
+                closeLibrary()
+              })
+            }
+          >
+            <Copy size={16} aria-hidden="true" />
+          </button>
+          <button
+            className="tool"
+            aria-label="重命名图纸"
+            title="重命名图纸"
+            disabled={working || state.busy || item.protected}
+            onClick={() => setRenaming({ id: item.id, name: item.title })}
+          >
+            <Pencil size={16} aria-hidden="true" />
+          </button>
+          <button
+            className="tool library-delete"
+            aria-label="删除图纸"
+            title="删除图纸"
+            disabled={working || state.busy || !workspace.writable || item.protected}
+            onClick={() => {
+              if (window.confirm(`确定永久删除图纸「${item.title}」？`))
+                void run(() => workspace.deleteDiagram(item.id))
+            }}
+          >
+            <Trash2 size={16} aria-hidden="true" />
+          </button>
+        </div>
+      </LibraryCard>
+    )
+  }
+  const localTemplates = templates.filter((item) => matches(item.title, item.document.diagramType))
   const examples =
     tab === 'templates'
       ? [
@@ -153,14 +231,16 @@ export function LibraryDialog({
   const openPreview = (trigger: HTMLButtonElement, compile: () => NonNullable<typeof preview>) => {
     try {
       const candidate = compile()
-      previewTrigger.current = trigger.dataset.template ?? null
+      if (trigger.dataset.template) {
+        previewTrigger.current = { id: trigger.dataset.template, scrollTop: list.current?.scrollTop ?? 0 }
+      }
       setError('')
       setPreview(candidate)
     } catch (e) {
       setError(e instanceof Error ? e.message : '无法打开模板')
     }
   }
-  const EmptyIcon = inTrash ? Trash2 : tab === 'templates' ? Layers : FileText
+  const EmptyIcon = tab === 'templates' ? Layers : FileText
   const filtered = Boolean(search || type)
   if (importPlan)
     return (
@@ -169,6 +249,7 @@ export function LibraryDialog({
         count={state.items.length}
         tabs={state.tabs.length}
         close={() => setImportPlan(null)}
+        onImported={importPlan.kind === 'single' ? onClose : () => setImportPlan(null)}
         commit={async () => {
           await workspace.prepare()
           if (importPlan.kind === 'project') {
@@ -186,16 +267,17 @@ export function LibraryDialog({
             }
           } else {
             await workspace.create(importPlan.documents[0], false, true)
-            onClose()
           }
         }}
       />
     )
   return (
-    <div className="modal-backdrop">
+    <div className="modal-backdrop" data-dialog-scrim={closing ? 'closing' : 'open'}>
       <div
         ref={dialog}
         className="library-dialog"
+        data-dialog-phase={closing ? 'closing' : 'open'}
+        inert={closing}
         role="dialog"
         aria-modal="true"
         aria-labelledby="library-dialog-title"
@@ -262,7 +344,7 @@ export function LibraryDialog({
                 onClick={() =>
                   void run(async () => {
                     await workspace.create(preview.document)
-                    onClose()
+                    closeLibrary()
                   })
                 }
               >
@@ -278,7 +360,6 @@ export function LibraryDialog({
                   [
                     ['diagrams', '图纸'],
                     ['templates', '模板'],
-                    ['trash', '回收站'],
                   ] as const
                 ).map(([id, label]) => (
                   <button
@@ -323,7 +404,7 @@ export function LibraryDialog({
                   onClick={() =>
                     void run(async () => {
                       await workspace.createDraft(emptyDiagram(type || 'free'))
-                      onClose()
+                      closeLibrary()
                     })
                   }
                 >
@@ -331,7 +412,7 @@ export function LibraryDialog({
                 </button>
               )}
             </div>
-            <div className="library-content-area">
+            <div className="library-content-area" ref={list}>
               {tab === 'templates' ? (
                 <>
                   {localTemplates.length > 0 && (
@@ -364,17 +445,14 @@ export function LibraryDialog({
                               改名
                             </button>
                             <button
-                              className="button"
-                              disabled={working}
-                              onClick={() =>
-                                void run(() =>
-                                  workspace.repository.updateTemplate(template.id, {
-                                    trashedAt: new Date().toISOString(),
-                                  }),
-                                )
-                              }
+                              className="button danger"
+                              disabled={working || state.busy || !workspace.writable}
+                              onClick={() => {
+                                if (window.confirm(`确定永久删除模板「${template.title}」？`))
+                                  void run(() => workspace.repository.deleteTemplate(template.id))
+                              }}
                             >
-                              移入回收站
+                              删除模板
                             </button>
                           </LibraryCard>
                         ))}
@@ -405,131 +483,49 @@ export function LibraryDialog({
                   )}
                 </>
               ) : (
-                <div className="library-cards">
-                  {[...diagramGroups].map(([key, items]) => {
-                    const collection = inTrash ? undefined : items[0].collection
-                    if (collection) items.sort((a, b) => a.collection!.position - b.collection!.position)
-                    const cards = items.map((item) => {
-                      const kind = item.diagramType ? diagramDefinitions[item.diagramType].name : '受保护图纸'
-                      const date = formatDate(inTrash ? item.trashedAt : item.updatedAt)
-                      return (
-                        <LibraryCard
-                          key={item.id}
-                          title={item.title}
-                          meta={[kind, date].filter(Boolean).join(' · ')}
-                          note={item.protected ? (item.unavailable ?? '原始记录受保护') : undefined}
-                        >
-                          {inTrash ? (
-                            <button
-                              className="button"
-                              disabled={working || state.busy}
-                              onClick={() => void run(() => workspace.trash(item.id, true))}
-                            >
-                              恢复图纸
-                            </button>
-                          ) : (
-                            <>
-                              <button
-                                className="button primary"
-                                disabled={working || state.busy || !!item.unavailable}
-                                onClick={() =>
-                                  void run(async () => {
-                                    await workspace.open(item.id)
-                                    onClose()
-                                  })
-                                }
-                              >
-                                打开
-                              </button>
-                              <button
-                                className="button"
-                                disabled={working || item.protected}
-                                onClick={() =>
-                                  void run(async () => {
-                                    const doc = await workspace.readDiagramForReview(item.id)
-                                    await workspace.create({
-                                      ...doc,
-                                      title: doc.title.slice(0, 96) + ' 副本',
-                                    })
-                                    onClose()
-                                  })
-                                }
-                              >
-                                复制
-                              </button>
-                              <button
-                                className="button"
-                                disabled={working || item.protected}
-                                onClick={() => setRenaming({ id: item.id, name: item.title })}
-                              >
-                                改名
-                              </button>
-                              <button
-                                className="button"
-                                disabled={working}
-                                onClick={() => void run(() => workspace.trash(item.id))}
-                              >
-                                移入回收站
-                              </button>
-                            </>
-                          )}
-                        </LibraryCard>
-                      )
-                    })
-                    return collection ? (
-                      <details key={key} className="library-collection" open={!!search || !!type}>
-                        <summary>
-                          <strong>{collection.title}</strong>
-                          <span>{items.length} 张图</span>
-                        </summary>
-                        <div className="library-cards">{cards}</div>
-                      </details>
-                    ) : (
-                      cards
-                    )
-                  })}
-                  {inTrash &&
-                    localTemplates.map((template) => (
-                      <LibraryCard
-                        key={template.id}
-                        title={template.title}
-                        meta={[
-                          '模板',
-                          diagramDefinitions[template.document.diagramType].name,
-                          formatDate(template.trashedAt),
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      >
-                        <button
-                          className="button"
-                          disabled={working}
-                          onClick={() =>
-                            void run(() =>
-                              workspace.repository.updateTemplate(template.id, { trashedAt: undefined }),
-                            )
-                          }
-                        >
-                          恢复模板
-                        </button>
-                      </LibraryCard>
-                    ))}
-                </div>
+                <>
+                  {folders.size > 0 && (
+                    <section className="library-section" aria-labelledby="library-folders-title">
+                      <h3 id="library-folders-title">文件夹</h3>
+                      <div className="library-folders">
+                        {[...folders].map(([id, items]) => {
+                          const title = items[0].collection!.title
+                          return (
+                            <details key={id} className="library-collection" open={!!search || !!type}>
+                              <summary>
+                                <span className="library-item-icon library-folder-icon">
+                                  <Folder size={20} aria-hidden="true" />
+                                  <FolderOpen size={20} aria-hidden="true" />
+                                </span>
+                                <strong title={title}>{title}</strong>
+                                <span className="library-folder-count">{items.length} 张图</span>
+                                <ChevronDown className="library-folder-chevron" size={16} aria-hidden="true" />
+                              </summary>
+                              <div className="library-cards">
+                                {items
+                                  .sort((a, b) => a.collection!.position - b.collection!.position)
+                                  .map(diagramCard)}
+                              </div>
+                            </details>
+                          )
+                        })}
+                      </div>
+                    </section>
+                  )}
+                  {standalone.length > 0 && (
+                    <section className="library-section" aria-labelledby="library-diagrams-title">
+                      <h3 id="library-diagrams-title">独立图纸</h3>
+                      <div className="library-cards">{standalone.map(diagramCard)}</div>
+                    </section>
+                  )}
+                </>
               )}
               {(tab === 'templates'
                 ? examples.length === 0 && localTemplates.length === 0
-                : diagrams.length === 0 && (!inTrash || localTemplates.length === 0)) && (
+                : diagrams.length === 0) && (
                 <div className="library-empty" role="status">
                   <EmptyIcon size={24} aria-hidden="true" />
-                  <p>
-                    {filtered
-                      ? '没有匹配的内容'
-                      : inTrash
-                        ? '回收站为空'
-                        : tab === 'templates'
-                          ? '暂无模板'
-                          : '暂无图纸'}
-                  </p>
+                  <p>{filtered ? '没有匹配的内容' : tab === 'templates' ? '暂无模板' : '暂无图纸'}</p>
                   {filtered && (
                     <button
                       className="button"
@@ -559,8 +555,7 @@ export function LibraryDialog({
                       void run(async () => {
                         const name = renaming.name.trim()
                         if (!name) throw Error('名称不能为空')
-                        if (tab === 'templates')
-                          await workspace.repository.updateTemplate(renaming.id, { title: name })
+                        if (tab === 'templates') await workspace.repository.renameTemplate(renaming.id, name)
                         else {
                           await workspace.open(renaming.id)
                           const s = workspace.getSnapshot().active!
@@ -587,6 +582,7 @@ export function LibraryDialog({
                 <button
                   className="button"
                   title="支持图纸源文件和整套备份"
+                  ref={importTrigger}
                   disabled={working}
                   onClick={() => file.current?.click()}
                 >

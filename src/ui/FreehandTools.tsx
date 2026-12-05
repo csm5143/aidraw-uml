@@ -1,4 +1,5 @@
 import { X } from 'lucide-react'
+import type { RefObject } from 'react'
 import type { EditorEngine } from '../core/editor'
 import type { InkStyle } from '../core/freehand'
 import { INK_WIDTH_LIMIT, type DiagramNode } from '../core/model'
@@ -9,18 +10,29 @@ import { NumberField } from './Fields'
 const defaultInk = defaultStyle().stroke
 
 export function FreehandTools({
+  panelRef,
+  open,
   engine,
   style,
   onChange,
   onClose,
 }: {
+  panelRef: RefObject<HTMLElement | null>
+  open: boolean
   engine: EditorEngine
   style: InkStyle
   onChange: (style: InkStyle) => void
   onClose: () => void
 }) {
   return (
-    <section className="ink-toolbar-panel" id="ink-toolbar-panel" aria-label="自由绘图设置">
+    <section
+      ref={panelRef}
+      className="ink-toolbar-panel"
+      id="ink-toolbar-panel"
+      aria-label="自由绘图设置"
+      data-menu-open={open}
+      inert={!open}
+    >
       <header>
         <strong>自由绘图</strong>
         <button

@@ -548,14 +548,15 @@ function placeCaption(
   let scanned = 0
   let best: { distance: number; offset: number; box: (typeof labels)[number]; score: number } | undefined
   const transition = edge.kind === 'transition'
-  const dfdFlow = edge.kind === 'dfdFlow'
+  const compact = edge.kind === 'dfdFlow' || edge.kind === 'include' || edge.kind === 'extend'
+  const fractions = transition || compact ? [0.5, 0.35, 0.65, 0.2, 0.8] : [0.5, 0.35, 0.65]
+  const extraOffsets = transition ? [0, 14, 28, 46, 68, 92] : compact ? [0, 8, 16, 24, 36] : [0]
   for (const [a, b] of lines) {
     const len = segmentLength([a, b])
     const horizontal = a.y === b.y
     const spacing = (Math.abs(b.x - a.x) * height + Math.abs(b.y - a.y) * width) / (2 * len) + 8
-    const extraOffsets = transition ? [0, 14, 28, 46, 68, 92] : dfdFlow ? [0, 8, 16, 24, 36] : [0]
     if (len >= (horizontal ? (transition ? 36 : width + 12) : transition ? 14 : height + 12)) {
-      for (const fraction of transition || dfdFlow ? [0.5, 0.35, 0.65, 0.2, 0.8] : [0.5, 0.35, 0.65])
+      for (const fraction of fractions)
         for (const offset of extraOffsets.flatMap((extra) => [-spacing - extra, spacing + extra])) {
           const x = a.x + (b.x - a.x) * fraction - ((b.y - a.y) / len) * offset - width / 2
           const y = a.y + (b.y - a.y) * fraction + ((b.x - a.x) / len) * offset - height / 2
@@ -566,7 +567,7 @@ function placeCaption(
           const score =
             Math.abs(at - 0.5) * 60 +
             (horizontal ? 0 : 20) +
-            (dfdFlow ? (Math.abs(offset) - spacing) * 1.6 : 0) +
+            (compact ? (Math.abs(offset) - spacing) * 1.6 : 0) +
             (transition
               ? (Math.abs(offset) - spacing) * 1.2 +
                 Math.max(0, (horizontal ? width : height) + 12 - len) * 0.45

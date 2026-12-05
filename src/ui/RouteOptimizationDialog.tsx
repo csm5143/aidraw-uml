@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { RouteOptimization } from '../generation/route-optimization'
 import { GenerationPreview } from './GenerationPreview'
+import { useDialogExit } from './useDialogExit'
 
 export function RouteOptimizationDialog({
   preview,
@@ -14,6 +15,7 @@ export function RouteOptimizationDialog({
   stale: boolean
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const { closing, dismiss } = useDialogExit(dialog)
   const [showBefore, setShowBefore] = useState(false)
   const [error, setError] = useState('')
   const { before, after, changedIds } = preview
@@ -39,11 +41,13 @@ export function RouteOptimizationDialog({
     <dialog
       ref={dialog}
       className="generation-dialog route-optimization-dialog"
+      data-dialog-phase={closing ? 'closing' : 'open'}
+      inert={closing}
       aria-labelledby="route-optimization-title"
       onKeyDown={(event) => event.stopPropagation()}
       onCancel={(event) => {
         event.preventDefault()
-        onClose()
+        dismiss(onClose)
       }}
     >
       <header className="generation-heading">
@@ -53,7 +57,7 @@ export function RouteOptimizationDialog({
           </h2>
           <p>
             {changedIds.length
-              ? `建议调整 ${changedIds.length} 条连线。切换视图可核对效果，应用后可一次撤销。`
+              ? `建议调整 ${changedIds.length} 条连线。蓝线标出优化结果，切换时保留当前视角。应用后可一次撤销。`
               : preview.beforeIssues.length
                 ? '当前布局下未找到可安全应用的改动。可在预览中定位待核对的连线。'
                 : '当前未发现需要优化的走线问题。'}
@@ -92,13 +96,14 @@ export function RouteOptimizationDialog({
         </div>
         <GenerationPreview
           candidate={candidate}
+          comparisonBase={preview.document}
           routeFindings={showBefore ? preview.beforeIssues : preview.afterIssues}
           highlightIds={showBefore ? undefined : changedIds}
         />
       </div>
       <footer className="generation-footer">
         {(stale || error) && <span role="alert">{stale ? '原图纸已更新。请重新生成走线预览。' : error}</span>}
-        <button className="button" type="button" onClick={onClose}>
+        <button className="button" type="button" onClick={() => dismiss(onClose)}>
           关闭
         </button>
         <button
@@ -108,6 +113,7 @@ export function RouteOptimizationDialog({
           onClick={() => {
             try {
               onApply()
+              dismiss(onClose)
             } catch (failure) {
               setError(failure instanceof Error ? failure.message : '应用走线失败')
             }

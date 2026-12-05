@@ -66,6 +66,40 @@ describe('document transactions', () => {
     expect(renderSvg(doc).svg).not.toMatch(/NaN|undefined/)
   })
 
+  it('keeps common annotations editable and exportable on a typed diagram', () => {
+    const engine = new EditorEngine(bankSample())
+    engine.addNode('gridTable', { x: 480, y: 80 }, 'free')
+    const tableId = engine.getSnapshot().selection[0]
+    const initialTable = engine.getSnapshot().document.nodes.find(({ id }) => id === tableId)!
+    const tableCells = [
+      ['项目', '内容', '备注', '负责人'],
+      ['备菜', '清单确认后通知家庭成员'.repeat(8), '当日处理', '菜单创建者'],
+    ]
+    engine.updateNode(tableId, { tableCells })
+    const table = engine.getSnapshot().document.nodes.find(({ id }) => id === tableId)!
+    expect(table.tableCells).toEqual(tableCells)
+    expect(table.width).toBeGreaterThan(initialTable.width)
+    expect(table.height).toBeGreaterThan(initialTable.height)
+    engine.undo()
+    expect(engine.getSnapshot().document.nodes.find(({ id }) => id === tableId)).toEqual(initialTable)
+    engine.redo()
+
+    engine.addNode('hyperlink', { x: 480, y: 380 }, 'free')
+    const linkId = engine.getSnapshot().selection[0]
+    engine.updateNode(linkId, { label: '参考资料', href: 'https://example.com/?a=1&b=2' })
+    engine.addNode('bulletList', { x: 480, y: 450 }, 'free')
+    engine.updateNode(engine.getSnapshot().selection[0], { label: '创建菜单\n确认清单' })
+    const doc = decodeDocument(JSON.parse(JSON.stringify(engine.getSnapshot().document)))
+    expect(doc.diagramType).toBe('usecase')
+    const { svg } = renderSvg(doc)
+    expect(svg).toContain('href="https://example.com/?a=1&amp;b=2"')
+    expect(svg).toContain('参考资料')
+    expect(svg).toContain('负责人')
+    expect(svg).toContain('•')
+    expect(() => engine.updateNode(linkId, { href: 'javascript:void(0)' })).toThrow()
+    expect(engine.getSnapshot().document.nodes.find(({ id }) => id === linkId)?.href).toBe('https://example.com/?a=1&b=2')
+  })
+
   it('adds independent text and titled notes as editable, exportable canvas objects', () => {
     const engine = new EditorEngine(emptyDiagram('free'))
     engine.addNode('text', { x: 40, y: 50 }, 'free')

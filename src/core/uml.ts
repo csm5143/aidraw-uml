@@ -1,4 +1,4 @@
-import { commonShapeKinds, isCommonShape } from './common-shapes'
+import { commonShapeKinds, isCommonAnnotation, isCommonShape, isGroupingFrame } from './common-shapes'
 import { messageRange, activationRange, dividerRange } from './constraints'
 import { contentSize } from './notation'
 import { deploymentKinds, isDeploymentKind, isDeploymentTarget } from './deployment'
@@ -6,7 +6,7 @@ import { packageRelations, validatePackageMerges } from './package-notation'
 import { communicationCaption, validateCommunicationEdges } from './communication'
 import { compositeKinds, compositeConnectors, validateComposite } from './composite'
 import { profileKinds, validateProfile } from './profile'
-import { canConnectEr, erKinds, erRelations, validateErDocument } from './er'
+import { canConnectEr, erKinds, erRelations, inferErRelation, isErRelation, validateErDocument } from './er'
 import { canConnectDfd, dfdKinds } from './dfd'
 import type {
   Diagram,
@@ -16,6 +16,7 @@ import type {
   UmlDiagramType,
   NodeKind,
   RelationKind,
+  RelationTool,
   UmlRelationKind,
   Point,
 } from './model'
@@ -32,11 +33,12 @@ const umlDefinitions: Record<UmlDiagramType, { name: string; nodes: NodeKind[]; 
       relations: ['association', 'dependency', 'generalization', 'realization', 'aggregation', 'composition'],
     },
     object: { name: '对象图', nodes: ['objectInstance'], relations: ['objectLink'] },
-    communication: { name: '通信图', nodes: ['communicationParticipant'], relations: ['communicationLink'] },
+    communication: { name: '通信图', nodes: ['actor', 'communicationParticipant'], relations: ['communicationLink'] },
     activity: {
       name: '活动图',
       nodes: [
         'action',
+        'activityObject',
         'initial',
         'decision',
         'merge',
@@ -46,7 +48,7 @@ const umlDefinitions: Record<UmlDiagramType, { name: string; nodes: NodeKind[]; 
         'flowFinal',
         'swimlaneGroup',
       ],
-      relations: ['controlFlow'],
+      relations: ['controlFlow', 'objectFlow'],
     },
     state: {
       name: '状态图',
@@ -56,7 +58,7 @@ const umlDefinitions: Record<UmlDiagramType, { name: string; nodes: NodeKind[]; 
     sequence: { name: '时序图', nodes: ['lifeline', 'fragment'], relations: ['sync', 'async', 'reply'] },
     component: {
       name: '组件图',
-      nodes: ['component', 'interface', 'groupFrame'],
+      nodes: ['component', 'interface', 'groupFrame', 'titledFrame'],
       relations: ['dependency', 'realization', 'usage'],
     },
     composite: { name: '组合结构图', nodes: [...compositeKinds], relations: [...compositeConnectors] },
@@ -70,15 +72,14 @@ const umlDefinitions: Record<UmlDiagramType, { name: string; nodes: NodeKind[]; 
   }
 export const umlDiagramTypes = Object.keys(umlDefinitions) as UmlDiagramType[]
 export const annotationKinds: NodeKind[] = ['text', 'textbox']
-export const isTextAnnotation = (kind: NodeKind) => annotationKinds.includes(kind)
+export const isTextAnnotation = (kind: NodeKind) =>
+  kind === 'umlNote' || annotationKinds.includes(kind) || isCommonAnnotation(kind)
 export const diagramDefinitions = {
   ...umlDefinitions,
   free: {
     name: '自由画布',
     nodes: [
-      ...new Set(umlDiagramTypes.flatMap((type) => umlDefinitions[type].nodes)),
-      ...annotationKinds,
-      ...commonShapeKinds,
+      ...new Set([...umlDiagramTypes.flatMap((type) => umlDefinitions[type].nodes), ...annotationKinds, ...commonShapeKinds]),
     ],
     relations: [
       ...new Set<RelationKind>([
@@ -88,14 +89,25 @@ export const diagramDefinitions = {
     ],
   },
 }
+export function relationTools(type: DiagramType): RelationTool[] {
+  return [...new Set(diagramDefinitions[type].relations.map((kind) => isErRelation(kind) ? 'erAuto' as const : kind))]
+}
+
+export function resolveDrawnRelation(type: DiagramType, tool: RelationTool, source?: NodeKind, target?: NodeKind, self = false) {
+  if (tool === 'erAuto') return inferErRelation(source, target, self)
+  // The generic canvas starts with an association tool, even when it contains E-R shapes.
+  if (type === 'free' && tool === 'association') return inferErRelation(source, target, self) ?? tool
+  return tool
+}
 export function nodeDiagramType(kind: NodeKind): DiagramType {
-  if (kind === 'groupFrame') return 'free'
+  if (isGroupingFrame(kind)) return 'free'
   return umlDiagramTypes.find((type) => umlDefinitions[type].nodes.includes(kind)) ?? 'free'
 }
 export const isSequenceRelation = (kind: RelationKind) => umlDefinitions.sequence.relations.includes(kind)
 export function edgeDiagramType(doc: Diagram, edge: DiagramEdge): DiagramType {
   if (edge.kind === 'freeLine') return 'free'
   if (doc.diagramType !== 'free') return doc.diagramType
+  if (edge.kind === 'communicationLink') return 'communication'
   const a = doc.nodes.find((node) => node.id === edge.source)
   const b = doc.nodes.find((node) => node.id === edge.target)
   if (!a || !b) return 'free'
@@ -141,6 +153,7 @@ export function canConnect(
   if (a === 'freehand' || b === 'freehand') return false
   if (type === 'free') {
     if (kind === 'freeLine') return !self
+    if (kind === 'communicationLink') return canConnect('communication', a, b, kind, self)
     if (a === 'package' || b === 'package') return canConnect('package', a, b, kind, self)
     if (a === 'component' || b === 'component') return canConnect('component', a, b, kind, self)
     if (isDeploymentKind(a) || isDeploymentKind(b)) return canConnect('deployment', a, b, kind, self)
@@ -203,31 +216,43 @@ export function canConnect(
     return (
       !self &&
       (kind === 'dependency'
-        ? a !== 'groupFrame' && b !== 'groupFrame'
+        ? !isGroupingFrame(a) && !isGroupingFrame(b)
         : a === 'component' && b === 'interface')
     )
   if (type === 'deployment')
     return !self && isDeploymentTarget(b) && (kind === 'deploy' ? a === 'artifact' : isDeploymentTarget(a))
   if (type === 'package') return !self && a === 'package' && b === 'package'
-  if (type === 'activity')
+  if (type === 'activity') {
+    if (kind === 'objectFlow') {
+      const endpoints: NodeKind[] = ['action', 'activityObject', 'decision', 'merge', 'fork', 'join']
+      return !self && endpoints.includes(a) && endpoints.includes(b)
+    }
     return (
       a !== 'swimlaneGroup' &&
       b !== 'swimlaneGroup' &&
+      a !== 'activityObject' &&
+      b !== 'activityObject' &&
       !self &&
       !['activityFinal', 'flowFinal'].includes(a) &&
       b !== 'initial'
     )
+  }
   if (type === 'state') return a !== 'stateFinal' && b !== 'stateInitial' && (!self || a === 'state')
   return a === 'lifeline' && b === 'lifeline'
 }
 export function canAttachRelation(
   type: DiagramType,
-  kind: UmlRelationKind,
+  kind: UmlRelationKind | 'erAuto',
   source?: NodeKind,
   target?: NodeKind,
   self = false,
 ) {
   const definition = diagramDefinitions[type]
+  if (kind === 'erAuto') {
+    if (type !== 'er' && type !== 'free') return false
+    if (source && target) return !!inferErRelation(source, target, self)
+    return [source, target].every((end) => !end || erKinds.some((node) => node === end))
+  }
   if (!definition.relations.includes(kind)) return false
   if (source && target) return canConnect(type, source, target, kind, self)
   if (!source && !target) return true
@@ -263,7 +288,14 @@ export function validateUmlDocument(doc: Diagram) {
       const size = contentSize(n)
       if (n.height < size.height) throw Error('图形高度不足以显示完整内容')
     }
-    if (n.kind !== 'freehand' && !def.nodes.includes(n.kind)) throw Error('图元与图纸类型不一致')
+    if (n.kind !== 'freehand' && !isTextAnnotation(n.kind) && !def.nodes.includes(n.kind))
+      throw Error('图元与图纸类型不一致')
+    if ((n.kind === 'gridTable') !== !!n.tableCells) throw Error('通用表格的单元格数据无效')
+    if (n.href && n.kind !== 'hyperlink') throw Error('网址只能用于链接文字')
+    if (n.kind === 'gridTable') {
+      const size = contentSize(n)
+      if (n.width < size.width || n.height < size.height) throw Error('表格尺寸不足以显示单元格内容')
+    }
     if (n.dfdNumber && n.kind !== 'dfdProcess' && n.kind !== 'dfdStore') throw Error('数据流图编号只能用于处理或存储。')
     if (n.dfdNotation && n.kind !== 'dfdProcess' && n.kind !== 'dfdStore') throw Error('数据流图记法只能用于处理或存储。')
     if (n.dfdBoundaryProcess && (doc.dfdLevel !== 'subprocess' || n.kind !== 'dfdExternal'))
@@ -445,6 +477,7 @@ export function relationVisual(e: Pick<DiagramEdge, 'kind' | 'wholeEnd' | 'pendi
   const triangle = ['generalization', 'realization', 'profileExtension'].includes(kind)
   const diamond = ['aggregation', 'composition'].includes(kind)
   const none = [
+    'erAuto',
     'association',
     'objectLink',
     ...compositeConnectors,

@@ -31,6 +31,7 @@ import { compileEr, validateErDraft } from './er-draft'
 import { assertDfdDraft, compileDfd } from './dfd-draft'
 import { compileFunctionTree, validateFunctionTree } from './function-tree'
 import { compileArchitecture, validateArchitecture } from './architecture'
+import { repairObstructedPreviewRoutes } from './route-optimization'
 
 export const AI_DIAGRAM_KINDS = [
   'usecase',
@@ -71,9 +72,10 @@ const compilers = {
   architecture: compileArchitecture,
 }
 
-export function compileAiDraft(kind: AiDiagramKind, spec: unknown): Candidate {
+export function compileAiDraft(kind: AiDiagramKind, spec: unknown, options?: { repairLayout?: boolean }): Candidate {
   const candidate = compilers[kind](kind === 'state' ? validateAiDraft('state', spec) : spec)
-  const routes = measureAiRoutes(candidate.document)
+  const document = options?.repairLayout ? repairObstructedPreviewRoutes(candidate.document) : candidate.document
+  const routes = measureAiRoutes(document)
   const warnings = [...candidate.warnings]
   if (routes.overlap > 0) warnings.push('部分连线共用一段路径，可在画布上调整折点。')
   if (routes.closeParallel >= 24) warnings.push('部分平行线间距较小，请核对对应分支。')
@@ -84,7 +86,7 @@ export function compileAiDraft(kind: AiDiagramKind, spec: unknown): Candidate {
     if (new Set(pairs).size !== pairs.length)
       warnings.push('有同一对类之间的多条关联，请核对是否表达不同业务。')
   }
-  return { ...candidate, warnings }
+  return { ...candidate, document, warnings }
 }
 
 function unique<T>(items: T[], signature: (item: T) => string) {

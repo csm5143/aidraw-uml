@@ -68,6 +68,7 @@ export function VisualStylePicker<T extends string>({
         role="menu"
         aria-label={label}
         ref={menu}
+        onBeforeToggle={(event) => { event.currentTarget.inert = event.newState !== 'open' }}
         onToggle={(event) => {
           setOpen(event.newState === 'open')
           if (event.newState !== 'open' || !button.current) return

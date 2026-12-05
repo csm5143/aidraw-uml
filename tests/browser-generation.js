@@ -45,6 +45,12 @@ export async function runGenerationSmoke() {
     await new Promise((resolve) => setTimeout(resolve, 25))
     await new Promise(requestAnimationFrame)
   }
+  const waitForClose = async () => {
+    await tick()
+    const panel = host.querySelector('[data-dialog-phase="closing"]')
+    await Promise.allSettled((panel?.getAnimations() ?? []).map((animation) => animation.finished))
+    await tick()
+  }
   const click = (text) => {
     const b = [...host.querySelectorAll('button')].find(
       (b) => b.textContent.trim() === text || b.getAttribute('aria-label') === text,
@@ -63,6 +69,8 @@ export async function runGenerationSmoke() {
   }
   function Harness({ protectedStorage = false }) {
     const [spec, setSpec] = React.useState(draft)
+    const [open, setOpen] = React.useState(true)
+    if (!open) return null
     return React.createElement(GenerationDialog, {
       engine,
       draft: spec,
@@ -71,7 +79,10 @@ export async function runGenerationSmoke() {
         setSpec(n)
       },
       protectedStorage,
-      onClose: () => closed++,
+      onClose: () => {
+        closed++
+        setOpen(false)
+      },
       onApply: (c, b) => {
         applyCandidate(engine, c, b)
         adopted++
@@ -139,7 +150,9 @@ export async function runGenerationSmoke() {
       engine.getSnapshot().document.title === '新修改',
       'undo restores source modifications made after preview began',
     )
-    click('返回修改结构')
+    await waitForClose()
+    assert(!host.querySelector('[role=dialog]') && closed === 1, 'a successful apply dismisses exactly once')
+    render({ key: 'reopened' })
     value('用例 1 名称', '')
     click('生成预览')
     await tick()
@@ -161,7 +174,7 @@ export async function runGenerationSmoke() {
     click('校园二手')
     click('生成预览')
     click('关闭结构排版')
-    await tick()
+    await waitForClose()
     assert(
       !host.querySelector('.generation-canvas') && closed === 2,
       'closing before scheduled layout invalidates the candidate task',
@@ -211,7 +224,7 @@ export async function runGenerationSmoke() {
     await autosave.flush()
     assert(writes === count, 'App preview does not write or rotate existing autosave records')
     click('应用到画布')
-    await tick()
+    await waitForClose()
     await autosave.flush()
     assert(
       engine.getSnapshot().document.title === '图书借阅系统' &&
@@ -219,7 +232,7 @@ export async function runGenerationSmoke() {
       'App adoption enters the existing autosave queue',
     )
     assert(
-      !host.querySelector('[role=dialog]') && engine.getSnapshot().canUndo,
+      !host.querySelector('[aria-labelledby="generation-title"]') && engine.getSnapshot().canUndo,
       'successful adoption closes modal and retains normal undo',
     )
     flushSync(() => engine.undo())

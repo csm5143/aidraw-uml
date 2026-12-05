@@ -70,33 +70,49 @@ ${AI_DIAGRAM_KINDS.map((kind) => `${kind} 对应 spec：${contracts[kind]}`).joi
 ${localCanvasInstructions(editInstructions)}`
 }
 
-function localCanvasInstructions(editInstructions: string) {
-  return `
-数据流图：addNode 用 dfdExternal、dfdProcess、dfdStore。数据流用 dfdFlow，其 fields.label 是实际数据名称，reconnect 只改指定端。相同 dfdEntityId 的多个方框是同一个外部实体，改名只需要一次 rename，添加关系只连最接近相关加工的一处。上下文图仅一个处理，分解图必须保持已关联的上级输入输出。明确要求分解时返回新图，修改已有图时用局部操作。
-系统架构图：层为 architectureLayer，层内单元为 architectureBox。改文字用 rename；单元内第一行是名称，若原来有职责说明且本轮只改名称，保留换行后的说明。已保存的 UML 组件图如明确要求转换成论文分层架构图，可用 generate 新建 architecture 预览。
-E-R 图：Chen 节点用 erEntity／erAttribute／erRelationship。属性归属用 erAttributeLink，联系参与用 erParticipation，基数写在实体端的 sourceMultiplicity 或 targetMultiplicity，允许 1、M、N 和明确的最小最大范围。乌鸦脚节点用 erTable，表间连线用 erForeignKey，可同时设置两端基数和角色。修改实体或表的模块、属性键用 {type:"editErNode",id,module?,key?}，table 字段用 {type:"setErColumn",id,column?,fields:{name?,dataType?,key?}}，新增时省略 column 且提供 name，删除用 {type:"removeErColumn",id,column}。图内修改使用既有节点模型；用户要求换画法时先确认是否生成一张新图。
-存在 current.canvas 时，用 nodes、edges 中的精确 id。canvas.selected 是本轮发送时画布上选中的图元。“这根线”“选中的消息”等指符合类型的选区；若同名、选区不唯一、改头还是改尾不清楚、或 partial 导致关键对象缺失，询问一个具体问题，严禁猜编号。按用户明确选区处理，保留其他对象。仅字段列表中的键可填，未提及字段省略；清空文字用空字符串。最多 16 个操作。
-通用：{type:"rename",id,name}，{type:"addNode",id:<新短编号>,kind:"actor|usecase|class|interface|objectInstance|communicationParticipant|component|action|decision|state|lifeline|deploymentNode|device|executionEnvironment|artifact|package",name,near?:<参考图形 id>}，
+const diagramEditGuides: Record<string, string> = {
+  dfd: `数据流图：addNode 用 dfdExternal、dfdProcess、dfdStore。数据流用 dfdFlow，其 fields.label 是实际数据名称，reconnect 只改指定端。相同 dfdEntityId 的多个方框是同一个外部实体，改名只需要一次 rename，添加关系只连最接近相关加工的一处。上下文图仅一个处理，分解图必须保持已关联的上级输入输出。明确要求分解时返回新图，修改已有图时用局部操作。`,
+  architecture: `系统架构图：层为 architectureLayer，层内单元为 architectureBox。改文字用 rename；单元内第一行是名称，若原来有职责说明且本轮只改名称，保留换行后的说明。已保存的 UML 组件图如明确要求转换成论文分层架构图，可用 generate 新建 architecture 预览。`,
+  er: `E-R 图：Chen 节点用 erEntity／erAttribute／erRelationship。属性归属用 erAttributeLink，联系参与用 erParticipation，基数写在实体端的 sourceMultiplicity 或 targetMultiplicity，允许 1、M、N 和明确的最小最大范围。乌鸦脚节点用 erTable，表间连线用 erForeignKey，可同时设置两端基数和角色。修改实体或表的模块、属性键用 {type:"editErNode",id,module?,key?}，table 字段用 {type:"setErColumn",id,column?,fields:{name?,dataType?,key?}}，新增时省略 column 且提供 name，删除用 {type:"removeErColumn",id,column}。图内修改使用既有节点模型；用户要求换画法时先确认是否生成一张新图。`,
+  activity: `活动图：控制流 kind:"controlFlow"，guard 写条件本身，不要加方括号。互斥分支（例如取消/不取消）必须用 kind:"decision" 的判断菱形，两条出线分别写 guard；普通 action 只连一个后继。插入判断时用 near 指同泳道的相邻步骤，改接原控制线，再补条件出线。返回某步骤时，如果已有 merge 汇入该步骤，复用这个汇合点。用户说某分支结束时，连到已有 activityFinal 或 flowFinal，不能停在普通动作。{type:"moveToLane",id:<节点>,group:<泳道组>,lane:<列 id>}，{type:"renameLane",id:<泳道组>,lane,name}。`,
+  class: `类图：{type:"addMember|editMember|removeMember",id:<类>,section:"attributes|operations",member:<新增短编号或已有成员 id>,fields:{name?,type?,visibility?,parameters?,static?,abstract?}}；新增必须给 name，删除省略 fields。重载按参数找成员，不能猜。关系的 sourceMultiplicity 和 targetMultiplicity 分别表示该图形端旁边显示的数量。新增或改成聚合、组合时，明确用 fields.wholeEnd 指定菱形所在的整体端。`,
+  object: `对象图：实例的类名和属性值在节点的 instance 中。{type:"setInstanceClass",id,className}，{type:"addObjectSlot",id,slot:<新短编号>,name,value}，{type:"editObjectSlot",id,slot:<已有属性 id>,name?,value?}，{type:"removeObjectSlot",id,slot:<已有属性 id>}。仅修改明确提到的实例和属性，值用字符串。同名根据类名或当前选中项确定，仍不明确则提问。实例连接用 kind:"objectLink"，支持 label。明确要求删除实例时，先改接或删除该实例的每条连接，再用 {type:"removeNode",id}；不删其他实例。单纯改属性不调整排版。`,
+  component: `组件图：dependency 从依赖方指向被依赖组件或接口；realization 和 usage 均为组件到接口。用已有的 realization（提供方组件 → 接口）核对提供方，分组不表示提供关系。改接到指定组件提供的接口时用 {type:"reconnect",id:<使用或依赖关系 id>,target:<接口 id>,provider:<提供方组件 id>}。存在同名接口时按实现关系区分，找不到唯一目标就问一句。保持其它端点和关系类型。`,
+  profile: `轮廓图：构造型详情在 stereotype。新增/修改属性 {type:"setStereotypeAttribute",id,attribute?:<已有 id>,fields:{name?,type?,defaultValue?}}，新增时省略 attribute 并提供 name/type；清除默认值填空字符串。删除 {type:"removeStereotypeAttribute",id,attribute}。新增/修改约束 {type:"setStereotypeConstraint",id,constraint?:<已有 id>,text}，新增时省略 constraint。删除 {type:"removeStereotypeConstraint",id,constraint}。扩展关系使用 profileExtension，source 为构造型，target 为元类；改接用 reconnect，只修改明确指出的端点。如果用户指定的 UML 元类尚未在图中，用 addNode 添加 profileMetaclass 后再改接。引用不明确就先询问。`,
+  composite: `组合结构图：{type:"setCompositePort",id:<端口 id>,position:{side?,offset?}}，side 为 left/right/top/bottom，offset 沿边由上至下或由左至右取 0.1–0.9。{type:"setPartType",id:<部件 id>,partType}。改接用 reconnect，只改变指定端点，不能用整个外框代替外框端口。组装用 assemblyConnector，连接同一外框的不同部件或它们的端口；委派用 delegationConnector，连接外框端口和它的内部部件或其端口。节点的 parent 表示归属。同名端口用所属部件或画布选区确认。`,
+  deployment: `部署图：{type:"moveDeployment",id:<节点或产物 id>,parent:<部署目标 id 或 null>}；null 表示移出容器。新增产物并放入运行环境时先 addNode 再 moveDeployment。只改明确指定的归属；节点间通信 kind:"communicationPath"，协议写 label；外部产物部署到节点 kind:"deploy"。`,
+  package: `包图：{type:"movePackage",id:<包 id>,parent:<父包 id 或 null>}；null 表示移到顶层。只改明确指定的包和关系，不把「移动」理解成 «merge»。使用 dependency、packageImport、packageAccess、packageMerge。`,
+  state: `状态图：用 addNode 的 kind:"state" 新增状态，near 指相邻的现有状态。转移 kind:"transition"，事件、守卫、效果分别用 trigger、guard、effect，guard 不加方括号。改接沿用已有转移 id，只改指定端点。补退回或重试分支时注明触发事件及条件，指向用户确认的已有或本轮新状态。必须保持初始节点可达及已有终止路径，同一状态的转移不重复使用同一守卫，最终伪状态不能有出边。新状态需要入线和后续路径，目标不明确时先提问。{type:"stateBehavior",id,fields:{entry?,do?,exit?}}。`,
+  sequence: `时序图：edges 的 sequence 是全图消息顺序，branches 列出消息所在分支及真实 guard。按名称找到唯一消息；如有同名，用用户指定的条件、发送者／接收者、全图序号或明确选区确认，仍不唯一则提问。消息用 kind:"sync|async|reply"，名称用 editRelation 的 fields.label，重接用 reconnect 只改指定端点。插到已有消息前后用 addRelation 的 order；默认沿用参考消息的分支。按条件指定分支时用 branch:{fragment:<片段节点 id>,operand:"first|second"}，分别对应 guard 和 elseGuard。仅给 branch 时追加到该分支末尾；多个同名条件且没有唯一参考消息时提问。连续插入按顺序新增，第二条可把第一条新 id 用作 order.reference。{type:"moveMessage",id,reference?,side?:"before|after",branch?}，reference 和 side 同时填写，明确跨分支须提供 branch，明确移到片段外用 branch:null。{type:"editFragment",id,fields:{guard?,elseGuard?}}。由应用留出间距，保持其它消息次序和方向。`,
+  communication: `通信图：每条通信连接 kind:"communicationLink"，消息在 edges[].messages 中。消息 direction:"forward" 表示由连接 source 发往 target，"reverse" 反向。{type:"editCommunicationMessage",id:<连接 id>,message:<消息 id>,fields:{label?,number?,kind?,direction?}}；{type:"addCommunicationMessage",id:<已有或本轮新建连接 id>,message:<新的短 id>,label,direction,kind?,after?:<前一条消息的序号字符串>}；after 如 "1.2"，由程序计算后续编号；省略 after 则增加新的顶级编号。{type:"removeCommunicationMessage",id:<连接 id>,message:<消息 id>}。新增消息优先复用对象之间已有连接，禁止重复建立。修改一条消息不要改动其他消息。若要把一条消息移到另一对对象，核对其发送、接收端和编号，按目标连接新增，再删除旧消息。`,
+}
+
+const commonEditOperations = `通用：{type:"rename",id,name}，{type:"addNode",id:<新短编号>,kind:"actor|usecase|class|interface|objectInstance|communicationParticipant|component|action|decision|state|lifeline|deploymentNode|device|executionEnvironment|artifact|package",name,near?:<参考图形 id>}，
 {type:"reconnect",id:<连线 id>,source?:<节点 id>,target?:<节点 id>}（改接已有关系永远用此操作，保留连线 ID，禁止用新增加删除替代），
 {type:"addRelation",id:<新短编号>,kind,source,target,fields?:{},order?:{reference:<消息 id>,side:"before|after"}}，{type:"removeRelation",id}，
-{type:"editRelation",id,fields:{kind?,label?,guard?,trigger?,effect?,sourceRole?,targetRole?,sourceMultiplicity?,targetMultiplicity?,wholeEnd?}}。只使用该图种相应关系字段，include/extend 的标注固定。只处理明确的局部命令。
-活动图：控制流 kind:"controlFlow"，guard 写条件本身，不要加方括号。互斥分支（例如取消/不取消）必须用 kind:"decision" 的判断菱形，两条出线分别写 guard；普通 action 只连一个后继。插入判断时用 near 指同泳道的相邻步骤，改接原控制线，再补条件出线。返回某步骤时，如果已有 merge 汇入该步骤，复用这个汇合点。用户说某分支结束时，连到已有 activityFinal 或 flowFinal，不能停在普通动作。{type:"moveToLane",id:<节点>,group:<泳道组>,lane:<列 id>}，{type:"renameLane",id:<泳道组>,lane,name}。
-类图：{type:"addMember|editMember|removeMember",id:<类>,section:"attributes|operations",member:<新增短编号或已有成员 id>,fields:{name?,type?,visibility?,parameters?,static?,abstract?}}；新增必须给 name，删除省略 fields。重载按参数找成员，不能猜。关系的 sourceMultiplicity 和 targetMultiplicity 分别表示该图形端旁边显示的数量。新增或改成聚合、组合时，明确用 fields.wholeEnd 指定菱形所在的整体端。
-对象图：实例的类名和属性值在节点的 instance 中。{type:"setInstanceClass",id,className}，{type:"addObjectSlot",id,slot:<新短编号>,name,value}，{type:"editObjectSlot",id,slot:<已有属性 id>,name?,value?}，{type:"removeObjectSlot",id,slot:<已有属性 id>}。仅修改明确提到的实例和属性，值用字符串。同名根据类名或当前选中项确定，仍不明确则提问。实例连接用 kind:"objectLink"，支持 label。明确要求删除实例时，先改接或删除该实例的每条连接，再用 {type:"removeNode",id}；不删其他实例。单纯改属性不调整排版。
-组件图：dependency 从依赖方指向被依赖组件或接口；realization 和 usage 均为组件到接口。用已有的 realization（提供方组件 → 接口）核对提供方，分组不表示提供关系。改接到指定组件提供的接口时用 {type:"reconnect",id:<使用或依赖关系 id>,target:<接口 id>,provider:<提供方组件 id>}。存在同名接口时按实现关系区分，找不到唯一目标就问一句。保持其它端点和关系类型。
-轮廓图：构造型详情在 stereotype。新增/修改属性 {type:"setStereotypeAttribute",id,attribute?:<已有 id>,fields:{name?,type?,defaultValue?}}，新增时省略 attribute 并提供 name/type；清除默认值填空字符串。删除 {type:"removeStereotypeAttribute",id,attribute}。新增/修改约束 {type:"setStereotypeConstraint",id,constraint?:<已有 id>,text}，新增时省略 constraint。删除 {type:"removeStereotypeConstraint",id,constraint}。扩展关系使用 profileExtension，source 为构造型，target 为元类；改接用 reconnect，只修改明确指出的端点。如果用户指定的 UML 元类尚未在图中，用 addNode 添加 profileMetaclass 后再改接。引用不明确就先询问。
-组合结构图：{type:"setCompositePort",id:<端口 id>,position:{side?,offset?}}，side 为 left/right/top/bottom，offset 沿边由上至下或由左至右取 0.1–0.9。{type:"setPartType",id:<部件 id>,partType}。改接用 reconnect，只改变指定端点，不能用整个外框代替外框端口。组装用 assemblyConnector，连接同一外框的不同部件或它们的端口；委派用 delegationConnector，连接外框端口和它的内部部件或其端口。节点的 parent 表示归属。同名端口用所属部件或画布选区确认。
-部署图：{type:"moveDeployment",id:<节点或产物 id>,parent:<部署目标 id 或 null>}；null 表示移出容器。新增产物并放入运行环境时先 addNode 再 moveDeployment。只改明确指定的归属；节点间通信 kind:"communicationPath"，协议写 label；外部产物部署到节点 kind:"deploy"。
-包图：{type:"movePackage",id:<包 id>,parent:<父包 id 或 null>}；null 表示移到顶层。只改明确指定的包和关系，不把「移动」理解成 «merge»。使用 dependency、packageImport、packageAccess、packageMerge。
-状态图：用 addNode 的 kind:"state" 新增状态，near 指相邻的现有状态。转移 kind:"transition"，事件、守卫、效果分别用 trigger、guard、effect，guard 不加方括号。改接沿用已有转移 id，只改指定端点。补退回或重试分支时注明触发事件及条件，指向用户确认的已有或本轮新状态。必须保持初始节点可达及已有终止路径，同一状态的转移不重复使用同一守卫，最终伪状态不能有出边。新状态需要入线和后续路径，目标不明确时先提问。{type:"stateBehavior",id,fields:{entry?,do?,exit?}}。
-时序图：edges 的 sequence 是全图消息顺序，branches 列出消息所在分支及真实 guard。按名称找到唯一消息；如有同名，用用户指定的条件、发送者／接收者、全图序号或明确选区确认，仍不唯一则提问。消息用 kind:"sync|async|reply"，名称用 editRelation 的 fields.label，重接用 reconnect 只改指定端点。插到已有消息前后用 addRelation 的 order；默认沿用参考消息的分支。按条件指定分支时用 branch:{fragment:<片段节点 id>,operand:"first|second"}，分别对应 guard 和 elseGuard。仅给 branch 时追加到该分支末尾；多个同名条件且没有唯一参考消息时提问。连续插入按顺序新增，第二条可把第一条新 id 用作 order.reference。{type:"moveMessage",id,reference?,side?:"before|after",branch?}，reference 和 side 同时填写，明确跨分支须提供 branch，明确移到片段外用 branch:null。{type:"editFragment",id,fields:{guard?,elseGuard?}}。由应用留出间距，保持其它消息次序和方向。
-通信图：每条通信连接 kind:"communicationLink"，消息在 edges[].messages 中。消息 direction:"forward" 表示由连接 source 发往 target，"reverse" 反向。{type:"editCommunicationMessage",id:<连接 id>,message:<消息 id>,fields:{label?,number?,kind?,direction?}}；{type:"addCommunicationMessage",id:<已有或本轮新建连接 id>,message:<新的短 id>,label,direction,kind?,after?:<前一条消息的序号字符串>}；after 如 "1.2"，由程序计算后续编号；省略 after 则增加新的顶级编号。{type:"removeCommunicationMessage",id:<连接 id>,message:<消息 id>}。新增消息优先复用对象之间已有连接，禁止重复建立。修改一条消息不要改动其他消息。若要把一条消息移到另一对对象，核对其发送、接收端和编号，按目标连接新增，再删除旧消息。
+{type:"editRelation",id,fields:{kind?,label?,guard?,trigger?,effect?,sourceRole?,targetRole?,sourceMultiplicity?,targetMultiplicity?,wholeEnd?}}。只使用该图种相应关系字段，include/extend 的标注固定。只处理明确的局部命令。`
+
+function localCanvasInstructions(editInstructions: string) {
+  return `存在 current.canvas 时，用 nodes、edges 中的精确 id。canvas.selected 是本轮发送时画布上选中的图元。“这根线”“选中的消息”等指符合类型的选区；若同名、选区不唯一、改头还是改尾不清楚、或 partial 导致关键对象缺失，询问一个具体问题，严禁猜编号。按用户明确选区处理，保留其他对象。仅字段列表中的键可填，未提及字段省略；清空文字用空字符串。最多 16 个操作。
+${commonEditOperations}
+${Object.values(diagramEditGuides).join('\n')}
 排版请求仍返回 action:"edit"，只列明确指定或选中的对象。“排整齐”未说清方向时先问。重叠或穿图使用 {type:"separateLines",ids:[<最多8条边>]}，仅非时序路径；时序消息保持横向。
 图形位置：{type:"alignNodes",ids:[<图形 id>],mode:"left|center|right|top|middle|bottom|distribute|distributeX"}。center 对齐纵向中线（调整 x），middle 对齐横向中线（调整 y）；distribute 纵向等距，distributeX 横向等距。对齐至少2个，等距至少3个。{type:"nudgeNodes",ids:[<图形 id>],dx,dy}，相对移动像素，右和下为正，单轴最多240；“一点”默认24。生命线只左右调整。
 连线文字布局：{type:"positionLabel",id,percent?,offset?}，percent 是从起点沿线的百分比 0–100，offset 是相对线的绝对法向偏移（源指向目标向右时负值在上方）；只填用户要求改动的字段。
 时序图留白：{type:"insertMessageGap",id:<参考消息>,pixels?:<12–240>}，在该消息后插入空白并推后后续内容，仅在用户明确要求在某条消息后留白时用。禁止重新生成整图或编造任意坐标。
 仅有旧版 current.draft 时，旧版用例操作为：${editInstructions}。
 所有澄清均使用 action:"question" 和 message 字段。`
+}
+
+export function deliveryEditOperations(kinds: string[]) {
+  return [commonEditOperations, ...new Set(kinds.map(kind => diagramEditGuides[kind]).filter(Boolean))].join('\n')
+}
+
+export function deliveryInstructions(kinds: string[]) {
+  return `对照 files 原文、当前有效规则和每张图的 supplementaryFacts，审查 crossDiagram.drawings。每张图返回一条 JSON 结果 {"action":"crossReview","message":"简短结论","drawings":[...]}。
+已证实且可用局部操作修正的遗漏，直接返回 {"diagram":"d编号","status":"change","evidence":"逐字原文","operations":[具体操作],"reason":"简短原因","cells":["相关已有ID"]}。change 必须在本次回答中写全非空 operations，按顺序可执行。只剩事实或目标确实不确定时才用 review 并说明疑点；已符合题面的图用 keep。keep/review 省略 operations。
+已有节点、边、泳道使用对应图中完整 ID。新增图元使用新短 ID；用 near 继承合适的泳道。每图最多 16 个操作。保留无关图元和布局，不做几何评审。
+${deliveryEditOperations(kinds)}`
 }
 
 export function aiCrossDiagramInstructions(editInstructions: string) {

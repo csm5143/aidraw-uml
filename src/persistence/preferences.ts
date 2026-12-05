@@ -1,3 +1,5 @@
+import { defaultLibraries, readLibrarySelection, type LibraryId } from '../core/palette-libraries'
+
 export const MODEL_SETTINGS_PATH = '/api/aidraw/model-settings'
 const preferenceKey = 'aidraw-workspace-preferences'
 const legacyThemeKey = 'aidraw-workspace-theme'
@@ -10,6 +12,7 @@ export type Preferences = {
   sendShortcut: SendShortcut
   grid: boolean
   snap: boolean
+  shapeLibraries: LibraryId[]
   export: ExportPreferences
 }
 
@@ -18,6 +21,7 @@ export const defaultPreferences: Preferences = {
   sendShortcut: 'enter',
   grid: true,
   snap: true,
+  shapeLibraries: defaultLibraries,
   export: { format: 'png', scale: 2, transparent: false },
 }
 
@@ -30,6 +34,7 @@ export function readPreferences(): Preferences {
       sendShortcut: value?.sendShortcut === 'modifier' ? 'modifier' : 'enter',
       grid: typeof value?.grid === 'boolean' ? value.grid : defaultPreferences.grid,
       snap: typeof value?.snap === 'boolean' ? value.snap : defaultPreferences.snap,
+      shapeLibraries: readLibrarySelection(value?.shapeLibraries),
       export: {
         format: value?.export?.format === 'svg' ? 'svg' : 'png',
         scale: value?.export?.scale === 1 || value?.export?.scale === 3 ? value.export.scale : 2,
