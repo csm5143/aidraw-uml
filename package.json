@@ -1,9 +1,12 @@
 {
   "name": "aidraw-studio",
-  "version": "0.24.0-alpha.2",
+  "version": "0.25.0",
+  "description": "An AI diagram workbench for editable UML, E-R, and data flow diagrams with local MCP integration.",
   "private": true,
+  "workspaces": ["packages/mcp-server"],
   "type": "module",
   "scripts": {
+    "mcp": "node scripts/start-mcp.mjs",
     "ai:stats": "node --disable-warning=ExperimentalWarning --experimental-strip-types server/ai-stats.mjs",
     "dev": "vite --host 127.0.0.1 --strictPort",
     "build": "tsc -b && vite build",

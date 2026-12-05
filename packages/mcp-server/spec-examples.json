@@ -1,0 +1,375 @@
+{
+  "usecase": {
+    "title": "菜单协作用例",
+    "actors": [
+      {
+        "id": "member",
+        "name": "菜单成员"
+      }
+    ],
+    "usecases": [
+      {
+        "id": "choose",
+        "name": "选择菜品"
+      }
+    ],
+    "relations": [
+      {
+        "kind": "association",
+        "source": "member",
+        "target": "choose"
+      }
+    ],
+    "assumptions": []
+  },
+  "activity": {
+    "title": "加入菜单",
+    "mode": "plain",
+    "roles": [],
+    "steps": [
+      {
+        "id": "open",
+        "kind": "action",
+        "label": "打开邀请",
+        "next": "join"
+      },
+      {
+        "id": "join",
+        "kind": "action",
+        "label": "加入菜单",
+        "next": "$end"
+      }
+    ]
+  },
+  "class": {
+    "title": "菜单领域模型",
+    "classifiers": [
+      {
+        "id": "menu",
+        "kind": "class",
+        "name": "菜单",
+        "attributes": [
+          {
+            "name": "名称",
+            "type": "String"
+          }
+        ]
+      },
+      {
+        "id": "meal",
+        "kind": "class",
+        "name": "餐次"
+      }
+    ],
+    "relations": [
+      {
+        "kind": "association",
+        "source": "menu",
+        "target": "meal"
+      }
+    ]
+  },
+  "state": {
+    "title": "菜单状态",
+    "states": [
+      {
+        "id": "start",
+        "kind": "stateInitial"
+      },
+      {
+        "id": "draft",
+        "kind": "state",
+        "name": "草稿"
+      },
+      {
+        "id": "end",
+        "kind": "stateFinal"
+      }
+    ],
+    "transitions": [
+      {
+        "source": "start",
+        "target": "draft"
+      },
+      {
+        "source": "draft",
+        "target": "end",
+        "trigger": "归档"
+      }
+    ]
+  },
+  "sequence": {
+    "title": "查询菜单",
+    "lifelines": [
+      {
+        "id": "app",
+        "name": "小程序"
+      },
+      {
+        "id": "service",
+        "name": "菜单服务"
+      }
+    ],
+    "steps": [
+      {
+        "type": "message",
+        "kind": "sync",
+        "source": "app",
+        "target": "service",
+        "label": "查询菜单"
+      },
+      {
+        "type": "message",
+        "kind": "reply",
+        "source": "service",
+        "target": "app",
+        "label": "返回菜单"
+      }
+    ]
+  },
+  "component": {
+    "title": "菜单组件",
+    "nodes": [
+      {
+        "id": "ui",
+        "kind": "component",
+        "name": "菜单页面"
+      },
+      {
+        "id": "api",
+        "kind": "component",
+        "name": "菜单服务"
+      }
+    ],
+    "relations": [
+      {
+        "kind": "dependency",
+        "source": "ui",
+        "target": "api"
+      }
+    ]
+  },
+  "deployment": {
+    "title": "菜单服务部署",
+    "nodes": [
+      {
+        "id": "host",
+        "kind": "device",
+        "name": "服务器"
+      },
+      {
+        "id": "service",
+        "kind": "artifact",
+        "name": "菜单服务",
+        "parent": "host"
+      }
+    ],
+    "relations": []
+  },
+  "package": {
+    "title": "菜单代码包",
+    "packages": [
+      {
+        "id": "menu",
+        "name": "菜单"
+      },
+      {
+        "id": "recipe",
+        "name": "菜谱"
+      }
+    ],
+    "relations": [
+      {
+        "kind": "dependency",
+        "source": "menu",
+        "target": "recipe"
+      }
+    ]
+  },
+  "object": {
+    "title": "周末菜单实例",
+    "instances": [
+      {
+        "id": "weekend",
+        "name": "周末菜单",
+        "className": "菜单",
+        "slots": [
+          {
+            "name": "名称",
+            "value": "家庭周末餐"
+          }
+        ]
+      },
+      {
+        "id": "lunch",
+        "name": "周六午餐",
+        "className": "餐次"
+      }
+    ],
+    "links": [
+      {
+        "source": "weekend",
+        "target": "lunch",
+        "label": "包含"
+      }
+    ]
+  },
+  "communication": {
+    "title": "菜单查询通信",
+    "participants": [
+      {
+        "id": "client",
+        "name": "小程序"
+      },
+      {
+        "id": "service",
+        "name": "菜单服务"
+      }
+    ],
+    "messages": [
+      {
+        "number": "1",
+        "source": "client",
+        "target": "service",
+        "kind": "sync",
+        "label": "查询菜单"
+      }
+    ]
+  },
+  "composite": {
+    "title": "菜单服务内部结构",
+    "owner": {
+      "id": "service",
+      "name": "菜单服务"
+    },
+    "parts": [
+      {
+        "id": "repo",
+        "name": "菜单仓库",
+        "type": "数据访问"
+      }
+    ]
+  },
+  "profile": {
+    "title": "服务轮廓",
+    "profile": {
+      "id": "services",
+      "name": "服务轮廓"
+    },
+    "stereotypes": [
+      {
+        "id": "service",
+        "name": "业务服务"
+      }
+    ],
+    "metaclasses": [
+      {
+        "id": "component",
+        "name": "Component"
+      }
+    ],
+    "extensions": [
+      {
+        "source": "service",
+        "target": "component"
+      }
+    ]
+  },
+  "er": {
+    "title": "菜单协作",
+    "notation": "crow",
+    "entities": [
+      {
+        "id": "menu",
+        "name": "菜单",
+        "attributes": [
+          {
+            "name": "菜单编号",
+            "dataType": "string",
+            "key": "pk"
+          }
+        ]
+      },
+      {
+        "id": "member",
+        "name": "菜单成员"
+      }
+    ],
+    "relationships": []
+  },
+  "dfd": {
+    "title": "菜单查询数据流",
+    "level": "context",
+    "nodes": [
+      {
+        "id": "member",
+        "kind": "external",
+        "name": "菜单成员"
+      },
+      {
+        "id": "system",
+        "kind": "process",
+        "name": "菜单系统",
+        "number": "0"
+      }
+    ],
+    "flows": [
+      {
+        "source": "member",
+        "target": "system",
+        "name": "查询条件"
+      },
+      {
+        "source": "system",
+        "target": "member",
+        "name": "菜单详情"
+      }
+    ]
+  },
+  "functionTree": {
+    "title": "菜单系统功能",
+    "root": "菜单系统",
+    "functions": [
+      {
+        "id": "manage",
+        "name": "菜单管理"
+      },
+      {
+        "id": "create",
+        "name": "创建菜单",
+        "parent": "manage"
+      }
+    ]
+  },
+  "architecture": {
+    "title": "菜单系统架构",
+    "layers": [
+      {
+        "id": "client",
+        "name": "表示层",
+        "items": [
+          {
+            "name": "小程序"
+          }
+        ]
+      },
+      {
+        "id": "service",
+        "name": "业务层",
+        "items": [
+          {
+            "name": "菜单服务",
+            "detail": "维护菜单与餐次"
+          }
+        ]
+      }
+    ],
+    "links": [
+      {
+        "source": "client",
+        "target": "service",
+        "label": "查询菜单"
+      }
+    ]
+  }
+}

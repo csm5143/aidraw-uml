@@ -1,4 +1,4 @@
-import { FolderOpen, Settings, Workflow } from 'lucide-react'
+import { FolderOpen, Settings, Unplug, Workflow } from 'lucide-react'
 import { AiDiagramDialog } from './AiDiagramDialog'
 import { ActivityDraftDialog } from './ActivityDraftDialog'
 import { StructuredDraftDialog } from './StructuredDraftDialog'
@@ -13,6 +13,7 @@ import { LibraryDialog } from './LibraryDialog'
 import { ImportDialog } from './ImportDialog'
 import type { ImportPlan } from '../persistence/import'
 import type { DiagramSession, WorkspaceSession } from '../workspace/session'
+import { connectLocalMcp, type McpStatus } from '../workspace/mcp-browser'
 import type { WriteLease } from '../persistence/autosave'
 import type { AiHistoryStore } from '../persistence/ai-history'
 import { persistPreferences, readPreferences, type Preferences } from '../persistence/preferences'
@@ -38,6 +39,12 @@ export function Workspace({
       form: StructuredDraftForm
     } | null>(null)
   const [aiMount] = useState(() => document.createElement('div'))
+  const [mcp, setMcp] = useState<McpStatus>({ connected: false, message: '' })
+  const bridge = useRef<ReturnType<typeof connectLocalMcp>>(undefined)
+  useEffect(() => {
+    bridge.current = connectLocalMcp(workspace, setMcp)
+    return () => bridge.current?.stop()
+  }, [workspace])
   const readDiagram = useCallback((id: string) => workspace.readDiagramForReview(id), [workspace])
   const [aiDock, setAiDock] = useState<HTMLDivElement | null>(null)
   const aiDockScroll = useRef<number | undefined>(undefined)
@@ -201,6 +208,17 @@ export function Workspace({
         <FolderOpen size={16} aria-hidden="true" />
         <span className="studio-action-label">图纸库</span>
       </button>
+      {mcp.connected && (
+        <button
+          className="button quiet"
+          type="button"
+          title="断开本地 MCP 连接"
+          aria-label="断开本地 MCP 连接"
+          onClick={() => bridge.current?.disconnect()}
+        >
+          <Unplug size={15} aria-hidden="true" /> MCP
+        </button>
+      )}
     </div>
   )
   const settingsAction = (
@@ -217,6 +235,14 @@ export function Workspace({
   )
   return (
     <div className="workspace-root" data-workspace-theme={theme} ref={workspaceRoot}>
+      {mcp.message && (
+        <div className="workspace-message" role="status">
+          {mcp.message}
+          <button className="button quiet" onClick={() => setMcp((current) => ({ ...current, message: '' }))}>
+            关闭
+          </button>
+        </div>
+      )}
       {!active && (
         <header className="app-header studio-titlebar" inert={modalOpen || state.busy}>
           {navigation}

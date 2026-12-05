@@ -426,28 +426,41 @@ async function* responseChunks(body: ReadableStream<Uint8Array>) {
   }
 }
 
-async function testModel(config: AiConfig, signal: AbortSignal) {
+export async function testModel(config: AiConfig, signal: AbortSignal, call = fetch) {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)])
   try {
     const url = modelEndpoint(config)
-    const send = (limit: { max_tokens: number } | { max_completion_tokens: number }) =>
-      fetch(url, {
+    const model = config.model!.trim()
+    const openAiReasoning = url.hostname === 'api.openai.com' && /^gpt-[56](?:[.-]|$)/.test(model)
+    const lowEffort =
+      (openAiReasoning && /^gpt-6(?:[.-]|$)/.test(model)) ||
+      (url.hostname === 'generativelanguage.googleapis.com' && /^gemini-4-/.test(model))
+    const deepSeek = url.hostname === 'api.deepseek.com' && ['deepseek-flash', 'deepseek-v4-pro'].includes(model)
+    const qwen =
+      /^(?:dashscope(?:-intl)?|[a-z0-9-]+\.[a-z0-9-]+\.maas)\.aliyuncs\.com$/.test(url.hostname) &&
+      /^qwen(?:4|3\.[78])-/.test(model)
+    const budget = deepSeek || qwen ? 128 : 1024
+    const send = (tokenField: 'max_tokens' | 'max_completion_tokens') =>
+      call(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: 'Bearer ' + config.apiKey },
         body: JSON.stringify({
-          model: config.model,
+          model,
           messages: [{ role: 'user', content: 'Reply with OK.' }],
           stream: false,
-          ...limit,
+          [tokenField]: budget,
+          ...(lowEffort && { reasoning_effort: 'low' }),
+          ...(deepSeek && { thinking: { type: 'disabled' } }),
+          ...(qwen && { enable_thinking: false }),
         }),
         redirect: 'error',
         signal: deadline,
       })
-    let response = await send({ max_tokens: 32 })
-    if (response.status === 400 && response.body) {
+    let response = await send(openAiReasoning ? 'max_completion_tokens' : 'max_tokens')
+    if (!openAiReasoning && response.status === 400 && response.body) {
       const error = await readText(responseChunks(response.body), 32 * 1024, 502).catch(() => '')
       if (/\bmax_tokens\b/i.test(error) && /\bmax_completion_tokens\b/i.test(error))
-        response = await send({ max_completion_tokens: 64 })
+        response = await send('max_completion_tokens')
     }
     if (!response.ok || !response.body) {
       await response.body?.cancel().catch(() => undefined)
@@ -457,7 +470,9 @@ async function testModel(config: AiConfig, signal: AbortSignal) {
       if (response.status === 404) throw new AiError(502, '未找到接口或模型，请检查 API 地址和模型 ID。')
       throw new AiError(502, '服务商未接受测试请求，请检查地址、模型 ID 和接口兼容性。')
     }
-    completionSchema.parse(JSON.parse(await readText(responseChunks(response.body), modelLimit, 502)))
+    const { choices } = completionSchema.parse(JSON.parse(await readText(responseChunks(response.body), modelLimit, 502)))
+    if (!choices[0].message.content?.trim())
+      throw new AiError(502, '模型连接成功，但没有返回文本。请确认所选模型支持对话输出，或重试。')
   } catch (error) {
     if (error instanceof AiError || error instanceof ModelSettingsError) throw error
     if (deadline.aborted) throw new AiError(504, '连接测试超时，请稍后重试。')

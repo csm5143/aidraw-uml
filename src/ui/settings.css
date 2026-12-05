@@ -348,6 +348,18 @@
 .settings-local-data h4 {
   margin: 0 0 4px;
 }
+.settings-mcp-link {
+  align-items: center;
+  margin-bottom: 12px;
+  color: var(--wb-ink);
+  text-decoration: none;
+}
+.settings-mcp-link > svg:last-child {
+  margin-inline-start: auto;
+}
+.settings-mcp-link:is(:hover, :focus-visible) {
+  background: var(--wb-active);
+}
 .settings-hint {
   margin: 0;
   color: var(--wb-quiet);

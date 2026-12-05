@@ -9,6 +9,7 @@ import {
   PencilRuler,
   SlidersHorizontal,
   Sparkles,
+  Terminal,
   Workflow,
   X,
 } from 'lucide-react'
@@ -258,6 +259,19 @@ export function SettingsDialog({
                   <ArrowUpRight size={13} aria-hidden="true" />
                 </a>
               </div>
+              <a
+                className="settings-local-data settings-mcp-link"
+                href="https://github.com/csm5143/aidraw-uml#%E6%9C%AC%E5%9C%B0-mcp"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <Terminal size={19} aria-hidden="true" />
+                <div>
+                  <h4>本地 MCP</h4>
+                  <p className="settings-hint">查看接入说明，让 AI 客户端在 AIdraw 里创建和编辑图纸。</p>
+                </div>
+                <ArrowUpRight size={16} aria-hidden="true" />
+              </a>
               <div className="settings-local-data">
                 <Database size={19} aria-hidden="true" />
                 <div>

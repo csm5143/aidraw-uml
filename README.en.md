@@ -2,10 +2,11 @@
 
 <h1 align="center">AIdraw Studio</h1>
 
-<p align="center"><strong>Turn coursework requirements into editable UML, E-R, and data flow diagrams</strong><br>Start with a prompt or attachment, review and revise in chat, and edit on the canvas.</p>
+<p align="center"><strong>An AI diagram workbench for coursework and capstone projects</strong><br>Turn prompts, documents, and reference images into editable UML, E-R, and data flow diagrams. Edit on the canvas or continue with an AI client over local MCP.</p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
+  <a href="#local-mcp">Local MCP</a> ·
   <a href="#draw-with-ai">Draw with AI</a> ·
   <a href="#diagram-types">Diagram types</a> ·
   <a href="LICENSE">MIT License</a>
@@ -29,6 +30,34 @@ npm run dev
 
 Open the [local editor](http://127.0.0.1:5173/). You can draw, save, and export without an API key. To try a built-in example, open **图纸库 → 模板** (Diagram Library → Templates). The editor interface is currently in Simplified Chinese.
 
+## Local MCP
+
+An AI client with local MCP support can create drawings in the browser, read your manual edits, and patch the same canvas. The workbench links to this guide under **Settings → About → Local MCP**.
+
+After running `npm ci`, add a stdio server to your client. Replace the example path with the absolute path to your checkout, reload MCP in the client, and ask the AI to call `start_session`.
+
+```json
+{
+  "mcpServers": {
+    "aidraw": {
+      "command": "node",
+      "args": ["C:/Projects/aidraw-uml/scripts/start-mcp.mjs"]
+    }
+  }
+}
+```
+
+| Tool | Use |
+| --- | --- |
+| `start_session` | Open and pair the workbench. Pass `diagramType` to get the input format for that diagram. |
+| `create_diagram` | Create an editable drawing from a structured description. |
+| `read_diagram` | Read the revision, selection, node geometry, and connectors. |
+| `edit_diagram` | Apply a patch against the drawing ID and revision as one undo step. Read the drawing again after a revision conflict. |
+
+The first pairing reuses or starts the workbench at `http://127.0.0.1:5173/`. If you already have that address open in the same browser, you can keep editing in the original tab. For another local port, start a compatible workbench and set `AIDRAW_URL` in the server's `env` configuration. Set `AIDRAW_MCP_OPEN_BROWSER=0` to open the pairing URL manually.
+
+**Try a collaborative edit.** Ask the AI to create a crow's-foot E-R diagram for a shared menu, initially omitting the link between Menu and Menu Member. Drag Menu Member on the canvas. Then ask the AI to read the current drawing and add only that one-to-many link. One Ctrl+Z (⌘Z on macOS) removes the link and keeps the position you chose.
+
 ## Draw with AI
 
 ```mermaid
@@ -39,9 +68,14 @@ flowchart LR
     Review -.->|Refine in the same chat| Draft
 ```
 
-Open **设置 → 模型** (Settings → Model), select a provider, enter your API key, and click **测试并保存** (Test and save). Each preset fills in the endpoint and default model. Use **自定义接口** (Custom endpoint) to enter a Chat Completions-compatible URL and model ID. You can drop PDF, DOCX, or Markdown files into the chat. Image references require a model that accepts image input.
+Open **设置 → 模型** (Settings → Model), select a provider, enter your API key, and click **测试并保存** (Test and save). Each preset fills in the endpoint and default model. Open the provider catalog and enter a model ID manually, or use **自定义接口** (Custom endpoint) for another Chat Completions-compatible service. You can drop PDF, DOCX, or Markdown files into the chat. Image references require a model that accepts image input.
 
 To reconnect a line, select it on the canvas and describe the new source or target. To draft a set from the same material, start with `请生成一整套 UML 图` (generate a complete UML diagram set), then list the required diagram types and what each should cover. Review the previews and save them as a group.
+
+### v0.25.0
+
+- **Local MCP.** AI clients can create, read, and edit drawings in the workbench. Find the setup guide on the About page. Edits check the current diagram revision and can be undone in one step.
+- **Updated model settings.** Choose GPT‑6.2, Gemini 4, and Qwen4 presets or enter another model ID from the provider catalog. The connection test supports newer reasoning models.
 
 ### v0.24.0-alpha.2 workbench update
 

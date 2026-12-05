@@ -31,6 +31,7 @@ type Feedback = { text: string; error?: boolean; retryRead?: boolean }
 
 const defaultProvider = modelProviders[0]
 const newFields = { baseUrl: defaultProvider.baseUrl, model: defaultProvider.models[0].id, apiKey: '' }
+const manualModelOption = ''
 const pendingTitles: Record<Action, string> = {
   read: '正在读取配置',
   testAndSave: '正在测试连接…',
@@ -57,6 +58,7 @@ export function ModelSettings() {
   const [status, setStatus] = useState<ModelStatus>()
   const [providerId, setProviderId] = useState(defaultProvider.id)
   const [fields, setFields] = useState<Fields>(newFields)
+  const [enterModelId, setEnterModelId] = useState(false)
   const [keyVisible, setKeyVisible] = useState(false)
   const [busy, setBusy] = useState<Action | undefined>('read')
   const [feedback, setFeedback] = useState<Feedback>()
@@ -73,6 +75,7 @@ export function ModelSettings() {
     setStatus(value)
     const preset = providerForAddress(value.baseUrl)
     const fresh = value.source === 'none'
+    setEnterModelId(!!preset && !!value.model && !preset.models.some(({ id }) => id === value.model))
     setProviderId(fresh ? defaultProvider.id : (preset?.id ?? 'custom'))
     setFields(
       fresh
@@ -143,6 +146,7 @@ export function ModelSettings() {
       apiKey: baseUrl && modelBaseUrl(nextFields.baseUrl) === baseUrl ? fields.apiKey : '',
     })
     setProviderId(nextId)
+    setEnterModelId(!!next && !next.models.some(({ id }) => id === nextFields.model))
     setKeyVisible(false)
     setFeedback(undefined)
   }
@@ -296,23 +300,44 @@ export function ModelSettings() {
 
           {provider && (
             <div className="settings-model-field">
-              <label htmlFor={id + '-model'}>模型</label>
+              <div className="settings-key-label">
+                <label htmlFor={id + '-model'}>模型</label>
+                <a href={provider.catalogUrl} target="_blank" rel="noreferrer">
+                  官方模型目录 <ArrowUpRight size={13} aria-hidden="true" />
+                </a>
+              </div>
               <select
                 id={id + '-model'}
-                name="model"
-                value={fields.model}
+                name={enterModelId ? undefined : 'model'}
+                value={enterModelId ? manualModelOption : fields.model}
                 disabled={!!busy}
-                onChange={(e) => change('model', e.target.value)}
+                onChange={(e) => {
+                  const model = e.target.value
+                  setEnterModelId(model === manualModelOption)
+                  if (model !== manualModelOption) change('model', model)
+                }}
               >
-                {!provider.models.some((model) => model.id === fields.model) && (
-                  <option value={fields.model}>{fields.model}</option>
-                )}
                 {provider.models.map((model) => (
                   <option key={model.id} value={model.id}>
                     {model.label}　·　{model.id}
+                    {model === provider.models[0] ? '（默认）' : ''}
                   </option>
                 ))}
+                <option value={manualModelOption}>手动输入模型 ID</option>
               </select>
+              {enterModelId && (
+                <input
+                  aria-label="模型 ID"
+                  name="model"
+                  value={fields.model}
+                  onChange={(e) => change('model', e.target.value)}
+                  placeholder="填写官方目录中的模型 ID"
+                  maxLength={200}
+                  disabled={!!busy}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              )}
             </div>
           )}
 
@@ -320,7 +345,7 @@ export function ModelSettings() {
             <details key={providerId} className="settings-advanced">
               <summary>
                 <Settings2 size={15} aria-hidden="true" />
-                高级设置 <span>{provider ? new URL(provider.baseUrl).host : ''}</span>
+                高级设置 <span>{provider && baseUrl ? new URL(baseUrl).host : ''}</span>
                 <ChevronDown size={14} aria-hidden="true" />
               </summary>
               {provider && (
