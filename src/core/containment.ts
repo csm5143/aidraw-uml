@@ -1,6 +1,6 @@
-import type { Diagram, DiagramNode, NodeKind, Point } from './model'
+import type { Diagram, DiagramNode, DiagramType, NodeKind, Point } from './model'
 import { absolutePosition } from './positions'
-import { isGroupingFrame } from './common-shapes'
+import { isGroupingFrame, isSchematicShape } from './common-shapes'
 import {
   canDeployInside,
   DEPLOY_DEPTH,
@@ -28,7 +28,8 @@ export const containmentLabel = (kind: NodeKind) =>
           : isComponentMember(kind)
             ? '所属分组'
             : '部署归属'
-export const isNestedKind = (kind: NodeKind) =>
+export const isNestedKind = (kind: NodeKind, type?: DiagramType) =>
+  (type === 'schematic' && isSchematicShape(kind)) ||
   kind === 'compositePart' ||
   kind === 'compositePort' ||
   kind === 'package' ||
@@ -43,12 +44,12 @@ export const isNestedContainer = (kind: NodeKind) =>
   isGroupingFrame(kind) ||
   kind === 'architectureLayer' ||
   isDeploymentTarget(kind)
-export const canContain = (child: NodeKind, parent: NodeKind) =>
+export const canContain = (child: NodeKind, parent: NodeKind, type?: DiagramType) =>
   (child === 'compositePart' && parent === 'compositeFrame') ||
   (child === 'compositePort' && isCompositeOwner(parent)) ||
   (child === 'package' && parent === 'package') ||
   (child === 'profileStereotype' && parent === 'profileFrame') ||
-  (isGroupingFrame(parent) && isComponentMember(child)) ||
+  (isGroupingFrame(parent) && (isComponentMember(child) || (type === 'schematic' && isSchematicShape(child)))) ||
   (child === 'architectureBox' && parent === 'architectureLayer') ||
   canDeployInside(child, parent)
 
@@ -114,10 +115,10 @@ export function hasAncestor(doc: Diagram, ancestor: string, child: DiagramNode) 
   return false
 }
 export const canAssignContainer = (doc: Diagram, node: DiagramNode, parent: DiagramNode) =>
-  node.id !== parent.id && canContain(node.kind, parent.kind) && !hasAncestor(doc, node.id, parent)
+  node.id !== parent.id && canContain(node.kind, parent.kind, doc.diagramType) && !hasAncestor(doc, node.id, parent)
 
 export function dropNestedNode(doc: Diagram, node: DiagramNode, preferred?: string) {
-  if (!isNestedKind(node.kind) || node.locked) return
+  if (!isNestedKind(node.kind, doc.diagramType) || node.locked) return
   const point = absolutePosition(node, doc.nodes)
   if (node.kind === 'compositePort') return placeCompositePort(doc, node, point, preferred)
   const candidates = doc.nodes.flatMap((parent) => {
@@ -154,7 +155,7 @@ export function dropNestedNode(doc: Diagram, node: DiagramNode, preferred?: stri
 
 export function assignContainer(doc: Diagram, id: string, parentId?: string) {
   const node = doc.nodes.find((n) => n.id === id)
-  if (!node || !isNestedKind(node.kind)) throw Error('请选择可分组的图元。')
+  if (!node || !isNestedKind(node.kind, doc.diagramType)) throw Error('请选择可分组的图元。')
   if (node.parentId === parentId) return
   if (node.locked) throw Error('请先解除图形的位置锁定。')
   const point = absolutePosition(node, doc.nodes)

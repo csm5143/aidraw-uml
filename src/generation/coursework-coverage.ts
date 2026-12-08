@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { erAttributeRemovalIntent } from './chen-attribute-removal'
 import { canConnectDfd, inspectDfd } from '../core/dfd'
 import { chenCardinalities, erCardinalities, erCardinalityKey } from '../core/er'
 import { makeEdge, newId, type Diagram } from '../core/model'
@@ -9,6 +10,7 @@ const label = z.string().trim().min(1).max(100)
 export const courseworkRequirementsSchema = z
   .array(
     z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('transitionGuard'), target: label, event: label, condition: label }).strict(),
       z.object({ kind: z.literal('flow'), from: label, to: label, name: label }).strict(),
       z
         .object({
@@ -39,6 +41,11 @@ const same = (a: string | undefined, b: string) => !!a && normalized(a) === norm
 export const courseworkRequirementKey = (requirement: Requirement) =>
   JSON.stringify(Object.values(requirement).map(normalized))
 const quote = '[「“『]([^」”』\r\n]{1,80})[」”』]'
+// Only read an explicit condition, action and quoted destination from the same clause.
+const conditionalTransition = new RegExp(
+  `^(?:如果|若)?([^则，,：:]{1,40})则([^，,则]{1,24})[，,]\\s*(?:申请|流程|对象)?(?:进入|转入)\\s*${quote}(?:并结束)?$`,
+  'u',
+)
 const attribute = new RegExp(
   `^(?:给|为)?${quote}\\s*(实体|数据表|联系)(?:的)?(?:属性(?:包括|包含|有|为)[：:]?|(?:必须|需要|要)?(?:有|包含|包括|补上|加上|添加))\\s*((?:${quote}\\s*[、和及]?\\s*)+)(?:属性)?$`,
   'u',
@@ -62,7 +69,7 @@ const clean = (value: string) =>
     .trim()
 
 export function readCourseworkRequirements(kind: string, sources: string[]): CourseworkRequirements {
-  if (kind !== 'dfd' && kind !== 'er') return []
+  if (kind !== 'dfd' && kind !== 'er' && kind !== 'state') return []
   const requirements = new Map<string, Requirement>()
   const add = (value: Requirement) => {
     if (requirements.size >= 80 || Object.values(value).some((field) => !field.trim() || field.length > 100))
@@ -70,6 +77,14 @@ export function readCourseworkRequirements(kind: string, sources: string[]): Cou
     requirements.set(courseworkRequirementKey(value), value)
   }
   for (const text of sources) {
+    if (kind === 'state') {
+      for (const clause of text.split(/[。；;！？!?：:\n]/u)) {
+        if (/例如|假设|不要|无需|不必|省略|可选|否则/u.test(clause)) continue
+        const match = conditionalTransition.exec(clause.trim())
+        if (match) add({ kind: 'transitionGuard', target: match[3], event: match[2], condition: match[1] })
+      }
+      continue
+    }
     if (kind === 'dfd') {
       for (const [, from, to, name] of listedDfdFlowLines(text)) {
         if (!/不要|别画|省略|不包含/u.test(from))
@@ -124,7 +139,7 @@ export function reconcileCourseworkRequirements(
     new RegExp(`${quote}\\s*(?:改叫|改名为|重命名为)\\s*${quote}`, 'gu'),
   )) {
     const matches = [...revised.values()].filter(
-      (item) => item.kind !== 'cardinality' && same(item.name, from),
+      (item) => 'name' in item && same(item.name, from),
     )
     if (matches.length !== 1) continue
     const [old] = matches
@@ -138,7 +153,11 @@ export function reconcileCourseworkRequirements(
     revised.delete(courseworkRequirementKey(old))
     revised.set(courseworkRequirementKey(replacement), replacement)
   }
-  return [...revised.values()].slice(0, 80)
+  const removedAttributes = after.diagramType === 'er' &&
+    before.nodes.some(({ kind }) => kind === 'erAttribute') &&
+    !after.nodes.some(({ kind }) => kind === 'erAttribute') &&
+    erAttributeRemovalIntent(prompt)
+  return [...revised.values()].filter((item) => !removedAttributes || item.kind !== 'attribute').slice(0, 80)
 }
 
 export function inspectCourseworkCoverage(doc: Diagram, requirements: CourseworkRequirements): Omission[] {
@@ -153,6 +172,24 @@ export function inspectCourseworkCoverage(doc: Diagram, requirements: Coursework
       }))
 
   return requirements.flatMap((requirement, index): Omission[] => {
+    if (doc.diagramType === 'state' && requirement.kind === 'transitionGuard') {
+      const { target, event, condition } = requirement
+      const targets = doc.nodes.filter((node) => node.kind === 'state' && same(node.label, target))
+      const incoming = doc.edges.filter((edge) => edge.kind === 'transition' && targets.some((node) => node.id === edge.target))
+      const matching = incoming.filter((edge) => same(edge.trigger, event) || same(edge.effect, event))
+      const candidates = matching.length ? matching : incoming
+      if (candidates.some((edge) => [edge.guard, edge.trigger, edge.effect].some((value) => value?.includes(condition)))) return []
+      const [edge] = matching
+      const conflicting = requirements.some((other) => other.kind === 'transitionGuard' &&
+        same(other.target, target) && same(other.event, event) && !same(other.condition, condition))
+      return [{
+        index, cells: candidates.map(({ id }) => id),
+        message: `请核对进入「${target}」的转移。题面要求「${condition}则${event}」。`,
+        ...(targets.length === 1 && matching.length === 1 && !edge.guard && !conflicting && {
+          operations: [{ type: 'editRelation', id: edge.id, fields: { guard: condition } }],
+        }),
+      }]
+    }
     if (doc.diagramType === 'dfd' && requirement.kind === 'flow') {
       const { from, to, name } = requirement
       const endpoints = (value: string) =>

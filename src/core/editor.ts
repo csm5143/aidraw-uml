@@ -152,7 +152,7 @@ export class EditorEngine {
     this.flushEdit()
     const annotation = isTextAnnotation(kind)
     const { diagramType, nodes, edges } = this.doc
-    const blank = diagramType !== 'free' && !nodes.length && !edges.length
+    const blank = (diagramType !== 'free' || paletteType === 'flowchart') && !nodes.length && !edges.length
     const type =
       blank && paletteType && (!annotation || paletteType !== 'free')
         ? paletteType
@@ -190,12 +190,12 @@ export class EditorEngine {
         draft.schemaVersion = blank.schemaVersion
       }
       draft.nodes.push(node)
-      if (isNestedKind(kind)) {
+      if (isNestedKind(kind, draft.diagramType)) {
         const preferred =
           preferSelection && this.selection.length === 1
             ? draft.nodes.find((item) => item.id === this.selection[0])
             : undefined
-        dropNestedNode(draft, node, preferred && canContain(kind, preferred.kind) ? preferred.id : undefined)
+        dropNestedNode(draft, node, preferred && canContain(kind, preferred.kind, draft.diagramType) ? preferred.id : undefined)
       } else if (kind === 'swimlaneGroup' && draft.diagramType === 'activity') draft.schemaVersion = 4
       else if (kind !== 'swimlaneGroup' && nodeDiagramType(kind) === 'activity') {
         const before = clone(draft)
@@ -709,11 +709,11 @@ export class EditorEngine {
     this.flushEdit()
     const node = this.doc.nodes.find((n) => n.id === id)
     if (!node) return
-    if (isNestedKind(node.kind)) {
+    if (isNestedKind(node.kind, this.doc.diagramType)) {
       this.commit(
         node.kind === 'package'
           ? '调整所属包'
-          : ['component', 'interface'].includes(node.kind)
+          : (this.doc.diagramType === 'schematic' || ['component', 'interface'].includes(node.kind))
             ? '调整组件分组'
             : '调整部署归属',
         (doc) => {

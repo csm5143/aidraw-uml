@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { ARCHITECTURE_LAYER_INSETS } from '../core/containment'
-import { emptyDiagram, makeEdge, makeNode, validateDiagram, type DiagramNode } from '../core/model'
+import { emptyDiagram, makeEdge, makeNode, validateDiagram, worldPosition, type DiagramNode } from '../core/model'
 import { contentSize } from '../core/notation'
 import { wrapLabel } from '../core/text'
 import type { Candidate } from './compile'
@@ -24,6 +24,7 @@ const text = (max: number) =>
     .max(max)
     .regex(/^[^\r\n]+$/u)
 const id = text(64)
+const linkSchema = z.object({ source: id, target: id, label: text(32).optional() }).strict()
 const architectureSchema = z
   .object({
     specVersion: z.literal(1),
@@ -36,7 +37,7 @@ const architectureSchema = z
             id,
             name: text(18),
             items: z
-              .array(z.object({ name: text(38), detail: text(95).optional() }).strict())
+              .array(z.object({ id: id.optional(), name: text(38), detail: text(95).optional() }).strict())
               .min(1)
               .max(ARCHITECTURE_LIMITS.items),
           })
@@ -44,17 +45,23 @@ const architectureSchema = z
       )
       .min(1)
       .max(ARCHITECTURE_LIMITS.layers),
-    links: z
-      .array(z.object({ source: id, target: id, label: text(32).optional() }).strict())
-      .max(ARCHITECTURE_LIMITS.links),
+    links: z.array(linkSchema).max(ARCHITECTURE_LIMITS.links).default([]),
+    itemLinks: z.array(linkSchema).max(ARCHITECTURE_LIMITS.links).optional(),
   })
   .strict()
-  .superRefine(({ layers, links }, context) => {
+  .superRefine(({ layers, links, itemLinks }, context) => {
     const ids = new Set<string>()
+    const itemIds = new Set<string>()
     for (const [index, layer] of layers.entries()) {
       if (ids.has(layer.id))
         context.addIssue({ code: 'custom', path: ['layers', index, 'id'], message: '架构层编号重复。' })
       ids.add(layer.id)
+      for (const [itemIndex, item] of layer.items.entries()) {
+        if (!item.id) continue
+        if (itemIds.has(item.id))
+          context.addIssue({ code: 'custom', path: ['layers', index, 'items', itemIndex, 'id'], message: '架构单元编号重复。' })
+        itemIds.add(item.id)
+      }
     }
     const pairs = new Set<string>()
     for (const [index, link] of links.entries()) {
@@ -74,6 +81,13 @@ const architectureSchema = z
         })
       pairs.add(pair)
     }
+    const itemPairs = new Set<string>()
+    for (const [index, { source, target }] of (itemLinks ?? []).entries()) {
+      const pair = JSON.stringify([source, target])
+      if (!itemIds.has(source) || !itemIds.has(target) || source === target || itemPairs.has(pair))
+        context.addIssue({ code: 'custom', path: ['itemLinks', index], message: '单元间连线须引用两个不同的现有单元，同向关系只画一次。' })
+      itemPairs.add(pair)
+    }
   })
 
 export function validateArchitecture(input: unknown) {
@@ -86,7 +100,7 @@ const labelWidth = 216
 const cardColumns = 4
 
 export function compileArchitecture(input: unknown): Candidate {
-  const { layers, links, title } = validateArchitecture(input)
+  const { layers, links, itemLinks, title } = validateArchitecture(input)
   const doc = emptyDiagram('architecture')
   doc.title = title
   const inset = ARCHITECTURE_LAYER_INSETS
@@ -94,6 +108,7 @@ export function compileArchitecture(input: unknown): Candidate {
   const width = Math.max(860, inset.left + inset.right + columns * 198 + (columns - 1) * cardGap)
   const order = new Map(layers.map(({ id }, index) => [id, index]))
   const rows: DiagramNode[] = []
+  const itemsById = new Map<string, DiagramNode>()
   let y = 0
   for (const { name, items } of layers) {
     const layer = makeNode('architectureLayer', { x: 0, y })
@@ -106,7 +121,7 @@ export function compileArchitecture(input: unknown): Candidate {
     for (let start = 0; start < items.length; start += cardColumns) {
       const row = items.slice(start, start + cardColumns)
       const cardWidth = (width - inset.left - inset.right - (row.length - 1) * cardGap) / row.length
-      const cards = row.map(({ name, detail }, i) => {
+      const cards = row.map(({ id: itemId, name, detail }, i) => {
         const node = makeNode('architectureBox', { x: inset.left + i * (cardWidth + cardGap), y: innerY })
         Object.assign(node, {
           label: detail ? `${name}\n${detail}` : name,
@@ -114,10 +129,14 @@ export function compileArchitecture(input: unknown): Candidate {
           parentId: layer.id,
         })
         node.style.fontSize = 19
+        if (itemId) itemsById.set(itemId, node)
         return node
       })
       const height = Math.max(76, ...cards.map((card) => contentSize(card).height))
-      for (const card of cards) doc.nodes.push({ ...card, height })
+      for (const card of cards) {
+        card.height = height
+        doc.nodes.push(card)
+      }
       innerY += height + cardGap
     }
     layer.height = Math.max(rowHeight, innerY - cardGap + inset.bottom)
@@ -194,6 +213,21 @@ export function compileArchitecture(input: unknown): Candidate {
       edge.sourceAnchor = { mode: 'fixed', x, y: down ? 1 : 0 }
       edge.targetAnchor = { mode: 'fixed', x, y: down ? 0 : 1 }
       edge.labelPosition = { distance: 0.5, offset: down ? -labelOffset : labelOffset }
+    }
+    doc.edges.push(edge)
+  }
+  for (const { source, target, label } of itemLinks ?? []) {
+    const a = itemsById.get(source)!
+    const b = itemsById.get(target)!
+    const edge = makeEdge(a.id, b.id, 'freeLine')
+    edge.label = label
+    edge.labelWrapWidth = labelWidth
+    edge.lineStyle = { pattern: 'solid', start: 'none', end: 'open' }
+    edge.appearance = { fontSize: 15, strokeWidth: 1.5 }
+    if (a.parentId !== b.parentId) {
+      const down = worldPosition(a, doc.nodes).y < worldPosition(b, doc.nodes).y
+      edge.sourceAnchor = { mode: 'fixed', x: 0.5, y: down ? 1 : 0 }
+      edge.targetAnchor = { mode: 'fixed', x: 0.5, y: down ? 0 : 1 }
     }
     doc.edges.push(edge)
   }

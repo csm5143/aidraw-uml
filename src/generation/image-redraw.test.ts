@@ -64,13 +64,12 @@ describe('editable redraw from an image', () => {
     if (result.action !== 'generate') throw Error('Expected an editable diagram')
     const before = compileAiDraft(result.diagramType, result.spec).document
     const receipt = before.nodes.find(({ label }) => label === '打印回执')!
-    const editProvider = provider({ action: 'edit', operations: [{ type: 'rename', id: receipt.id, name: '领取回执' }] })
+    const editProvider = provider()
     const edited = aiChatAnswerSchema.parse(await generateWithAi({
       ...request, prompt: '只把「打印回执」改成「领取回执」，其他不用改。', newAttachmentCount: 0,
       current: { title: before.title, kind: 'usecase', canvas: { document: before, selected: [] }, pending: true, unpublished: true },
     }, config, signal(), editProvider))
-    expect(editProvider).toHaveBeenCalledOnce()
-    expect(JSON.stringify(editProvider.mock.calls[0][1]?.body)).not.toContain('data:image')
+    expect(editProvider).not.toHaveBeenCalled()
     if (edited.action !== 'edit') throw Error('Expected a local edit')
     const after = buildLocalEdit(before, edited.operations as Parameters<typeof buildLocalEdit>[1]).document
     expect(after.nodes).toEqual(before.nodes.map((node) => node.id === receipt.id ? { ...node, label: '领取回执' } : node))
@@ -90,5 +89,21 @@ describe('editable redraw from an image', () => {
     const call = provider({ action: 'question', message: '你想复现上半部分的时序图，还是下半部分的用例图？' })
     await expect(generateWithAi(request, config, signal(), call)).resolves.toMatchObject({ action: 'question' })
     expect(call).toHaveBeenCalledOnce()
+  })
+
+  it('uses the same visual review for Chen underlines and other corrections', async () => {
+    const spec = {
+      title: '设备 E-R 图', notation: 'chen', relationships: [],
+      entities: [{ id: 'asset', name: '设备', attributes: [{ name: '设备编号' }, { name: '备用编号' }] }],
+    }
+    const call = provider({ action: 'generate', diagramType: 'er', spec }, {
+      changes: [{ op: 'set', path: ['entities', 0, 'attributes', 0, 'key'], value: 'pk' }],
+      notes: ['设备的备用编号下方看不清。'],
+    })
+    const result = await generateWithAi(request, config, signal(), call)
+    expect(result).toMatchObject({ action: 'generate', spec: { entities: [{ attributes: [
+      { name: '设备编号', key: 'pk' }, { name: '备用编号' },
+    ] }] }, referenceWarnings: ['设备的备用编号下方看不清。'] })
+    expect(call).toHaveBeenCalledTimes(2)
   })
 })

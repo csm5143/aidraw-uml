@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import type { AiChatRequest, CrossDiagramAnswer } from './ai-chat'
 import { buildLocalEdit, localOperationsSchema } from './ai-local-edit'
 import { crossesNode, inspectDrawing } from '../core/checks'
@@ -53,6 +54,50 @@ export function collectionRuleChange(prompt: string) {
   return /^(?:请(?:你|帮我)?\s*|帮我\s*)?(?:把|将)[^\n]{2,90}(?:改为|改成|更新为|调整为).{2,}/u.test(text)
 }
 
+const branchField = z.string().trim().min(1).max(100)
+const activityBranch = z.object({
+  type: z.literal('insertActivityBranch'),
+  edge: branchField, decision: branchField, action: branchField,
+  guard: branchField, otherwise: branchField, target: branchField, lane: branchField.optional(),
+}).strict()
+
+// The model supplies business labels and existing endpoints. The editor owns the wiring.
+function expandActivityBranches(base: Diagram, raw: unknown[]) {
+  const used = new Set([...base.nodes, ...base.edges].map(cell => cell.id))
+  for (const op of raw)
+    if (op && typeof op === 'object' && 'id' in op && typeof op.id === 'string') used.add(op.id)
+  let serial = 0
+  const nextId = () => {
+    let id: string
+    do { id = 'branch_' + ++serial } while (used.has(id))
+    used.add(id)
+    return id
+  }
+  return raw.flatMap((op): unknown[] => {
+    if (!op || typeof op !== 'object' || !('type' in op) || op.type !== 'insertActivityBranch') return [op]
+    const branch = activityBranch.parse(op)
+    const edge = base.edges.find(item => item.id === branch.edge && item.kind === 'controlFlow')
+    const target = base.nodes.find(node => node.id === branch.target)
+    if (!edge || !target || target.id === edge.target || branch.guard === branch.otherwise)
+      throw Error('插入分支需指定已有控制线、不同于原去向的已有目标，以及两个不同的条件。')
+    const source = base.nodes.find(node => node.id === edge.source)
+    if (!source) throw Error('插入分支的控制线缺少起点。')
+    const group = base.nodes.find(node => node.id === source.parentId && node.lanes)
+    if (group ? !group.lanes?.some(lane => lane.id === branch.lane) : branch.lane !== undefined)
+      throw Error('请为新分支选择来源泳道组中的真实泳道 ID；普通活动图省略 lane。')
+    const decision = nextId(), action = nextId()
+    return [
+      { type: 'addNode', id: decision, kind: 'decision', name: branch.decision, near: source.id },
+      ...(group && branch.lane !== source.laneId ? [{ type: 'moveToLane', id: decision, group: group.id, lane: branch.lane }] : []),
+      { type: 'addNode', id: action, kind: 'action', name: branch.action, near: decision },
+      { type: 'reconnect', id: edge.id, target: decision },
+      { type: 'addRelation', id: nextId(), kind: 'controlFlow', source: decision, target: edge.target, fields: { guard: branch.otherwise } },
+      { type: 'addRelation', id: nextId(), kind: 'controlFlow', source: decision, target: action, fields: { guard: branch.guard } },
+      { type: 'addRelation', id: nextId(), kind: 'controlFlow', source: action, target: target.id },
+    ]
+  })
+}
+
 function compileSuggestedEdit(
   base: Diagram,
   raw: unknown,
@@ -60,13 +105,17 @@ function compileSuggestedEdit(
     allowLayout,
     wordingOnly,
     removeObsoleteFlowNodes,
+    delivery,
   }: {
     allowLayout: boolean
     wordingOnly: boolean
     removeObsoleteFlowNodes: boolean
+    delivery: boolean
   },
 ) {
-  const operations = localOperationsSchema.parse(raw)
+  if (!Array.isArray(raw) || !raw.length)
+    throw Error('change 缺少非空 operations 数组。请把已定位的问题写成可执行的局部操作。')
+  const operations = localOperationsSchema.parse(delivery && base.diagramType === 'activity' ? expandActivityBranches(base, raw) : raw)
   for (const operation of operations) {
     if (
       !allowLayout &&
@@ -167,6 +216,7 @@ export function compileCrossDiagramReview(
     if (!row) throw Error('跨图检查包含未知图纸编号。')
     const cellIds = new Set([...base.nodes, ...base.edges].map(({ id }) => id))
     const details = {
+      question: row.status === 'review' ? row.question : undefined,
       evidence: row.evidence,
       cells: [...new Set(row.cells?.filter((id) => cellIds.has(id)))],
       problems: purpose ? inspectDelivery(base) : undefined,
@@ -178,6 +228,7 @@ export function compileCrossDiagramReview(
           allowLayout,
           wordingOnly,
           removeObsoleteFlowNodes: purpose === 'ruleChange',
+          delivery: purpose === 'delivery',
         })
         if (purpose) {
           assertCompleteFlowEdit(base, candidate.document)

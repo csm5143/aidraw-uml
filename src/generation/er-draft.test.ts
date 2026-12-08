@@ -2,14 +2,14 @@ import { describe, expect, it, vi } from 'vitest'
 import { generateWithAi } from '../../server/diagram-ai'
 import { EditorEngine } from '../core/editor'
 import { edgeAnnotations, edgePathLengths } from '../core/annotations'
-import { validateDiagram } from '../core/model'
+import { emptyDiagram, makeEdge, makeNode, validateDiagram } from '../core/model'
 import { nodeParts } from '../core/notation'
 import { renderSvg } from '../export/export'
 import { chatTarget } from './ai-chat-target'
 import { compileAiDraft } from './ai-draft'
 import { applyLocalEdit, buildLocalEdit } from './ai-local-edit'
 import { compileEr, validateErDraft } from './er-draft'
-import { inspectAiRoutes, routePoints } from './ai-route-checks'
+import { inspectAiRoutes, measureAiRoutes, routePoints } from './ai-route-checks'
 
 const entities = [
   {
@@ -38,6 +38,73 @@ const relationship = {
 const example = { title: '设备借用 E-R 图', entities, relationships: [relationship] }
 
 describe('E-R diagrams', () => {
+  it('reports a contact in the middle of a bent participation line', () => {
+    const document = emptyDiagram('er')
+    const centered = (kind: 'erEntity' | 'erRelationship', x: number, y: number) => {
+      const node = makeNode(kind, { x: 0, y: 0 })
+      return { ...node, x: x - node.width / 2, y: y - node.height / 2 }
+    }
+    const a = centered('erEntity', 100, 140)
+    const b = centered('erEntity', 325, 240)
+    const first = centered('erRelationship', 425, 400)
+    const second = centered('erRelationship', 525, 40)
+    document.nodes = [a, b, first, second]
+    document.edges = [
+      { ...makeEdge(a.id, first.id, 'erParticipation'), routing: 'manual', vertices: [{ x: 425, y: 140 }] },
+      makeEdge(b.id, second.id, 'erParticipation'),
+    ]
+    expect(inspectAiRoutes(document)).toContainEqual(expect.objectContaining({ kind: '连线交叉' }))
+  })
+  it('groups attributes around the outside of a short Chen overview', () => {
+    const { document } = compileEr({
+      title: '选修 E-R 总图', scope: 'system', notation: 'chen',
+      entities: [
+        { id: 'student', name: '学生', attributes: [{ name: '学号', key: 'pk' }, { name: '姓名' }] },
+        { id: 'course', name: '课程', attributes: [{ name: '课程号' }, { name: '课程名' }] },
+        { id: 'teacher', name: '教师', attributes: [{ name: '教师编号' }, { name: '教师姓名' }] },
+      ],
+      relationships: [
+        { name: '选修', attributes: [{ name: '成绩' }], participants: [
+          { entity: 'student', cardinality: 'M' }, { entity: 'course', cardinality: 'N' },
+        ] },
+        { name: '讲授', participants: [{ entity: 'teacher', cardinality: '1' }, { entity: 'course', cardinality: 'N' }] },
+      ],
+    })
+    const item = (label: string) => document.nodes.find((node) => node.label === label)!
+    expect(item('学生').y).toBe(item('课程').y)
+    expect(item('教师').x).toBe(item('课程').x)
+    expect(item('学号').x).toBe(item('姓名').x)
+    expect(item('学号').x).toBeLessThan(item('学生').x)
+    expect(item('课程号').y).toBe(item('课程名').y)
+    expect(item('课程号').y).toBeLessThan(item('课程').y)
+    expect(item('教师编号').y).toBe(item('教师姓名').y)
+    expect(document.edges.find(({ target }) => target === item('成绩').id)?.source).toBe(item('选修').id)
+    expect(measureAiRoutes(document).crossings).toBe(0)
+    expect(inspectAiRoutes(document).some(({ kind }) => kind === '连线穿过图形')).toBe(false)
+  })
+
+  it('uses entity-end counts and keeps role names only for a self-relationship in a Chen overview', () => {
+    const { document } = compileEr({
+      title: '教学 E-R 总图', scope: 'system', notation: 'chen',
+      entities: [{ id: 'student', name: '学生' }, { id: 'course', name: '课程' }],
+      relationships: [
+        { name: '选修', participants: [
+          { entity: 'student', role: '学生', cardinality: '*' },
+          { entity: 'course', role: '课程', cardinality: '*' },
+        ] },
+        { name: '先修', participants: [
+          { entity: 'course', role: '先修课', cardinality: '1' },
+          { entity: 'course', role: '后续课', cardinality: 'N' },
+        ] },
+      ],
+    })
+    const nodes = new Map(document.nodes.map((node) => [node.id, node.label]))
+    expect(document.edges.map((edge) => [nodes.get(edge.target), edge.sourceRole, edge.sourceMultiplicity])).toEqual([
+      ['选修', undefined, 'M'], ['选修', undefined, 'N'],
+      ['先修', '先修课', '1'], ['先修', '后续课', 'N'],
+    ])
+  })
+
   it('lays out independent entity attribute groups with straight spokes and no invented relation', () => {
     const { document } = compileEr({
       title: '菜单及餐次安排实体属性图',

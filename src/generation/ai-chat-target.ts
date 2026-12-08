@@ -3,11 +3,16 @@ import { explicitlyWantsDfdReview } from './dfd-review'
 import { erDiagramPattern, erImageRedraw } from '../core/er'
 import { dfdDiagramPattern, requestedDfdLevel } from '../core/dfd'
 import { functionTreeNames } from './function-tree'
+import { flowchartNames } from '../core/flowchart'
+import { schematicNames } from './schematic'
 import { architectureNames } from './architecture'
 
 const kinds = {
   用例图: 'usecase',
   活动图: 'activity',
+  泳道流程图: 'activity',
+  活动流程图: 'activity',
+  ...Object.fromEntries(flowchartNames.map((name) => [name, 'flowchart' as const])),
   类图: 'class',
   状态图: 'state',
   时序图: 'sequence',
@@ -137,18 +142,21 @@ export function chatTarget(prompt: string, diagrams: ChatDiagram[], active?: Cha
   let matches = candidates.filter(
     (d) => quoted.includes(d.title) || (scope !== head && scope.endsWith(d.title)),
   )
-  if (!matches.length && scope !== head && quoted.some((title) => !Object.hasOwn(kinds, title) && !erDiagramPattern.test(title) && !dfdDiagramPattern.test(title) && ![...functionTreeNames, ...architectureNames].some((name) => name === title)))
+  if (!matches.length && scope !== head && quoted.some((title) => !Object.hasOwn(kinds, title) && !erDiagramPattern.test(title) && !dfdDiagramPattern.test(title) && ![...functionTreeNames, ...architectureNames, ...schematicNames].some((name) => name === title)))
     return { action: 'missing' as const }
   if (!matches.length) {
     const names = new Set<DiagramType>(
       Object.keys(kinds)
-        .filter((name) => scope.includes(name))
+        .filter((name, _, options) => scope.includes(name) &&
+          !options.some((other) => other !== name && other.includes(name) && scope.includes(other)))
         .map((name) => kinds[name as keyof typeof kinds]),
     )
     if (erDiagramPattern.test(scope)) names.add('er')
     if (dfdDiagramPattern.test(scope)) names.add('dfd')
     if (functionTreeNames.some((name) => scope.includes(name))) names.add('functionTree')
-    if (architectureNames.some((name) => scope.includes(name))) names.add('architecture')
+    const schematic = schematicNames.find((name) => scope.includes(name))
+    if (architectureNames.some((name) => scope.includes(name) && !schematic?.includes(name))) names.add('architecture')
+    if (schematic) names.add('schematic')
     if (names.size > 1)
       return { action: 'choose' as const, diagrams: candidates.filter((d) => names.has(d.kind)) }
     matches = candidates.filter((d) => names.has(d.kind))

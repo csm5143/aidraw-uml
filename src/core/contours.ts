@@ -11,6 +11,7 @@ const ovalKinds = [
   'usecase',
   'ellipse',
   'circle',
+  'flowConnector',
   'initial',
   'activityFinal',
   'flowFinal',
@@ -103,7 +104,7 @@ export function contourPoint(node: ContourNode, anchor: Point): Point {
     const dx = anchor.x - 0.5,
       dy = anchor.y - 0.5,
       length = Math.hypot(dx, dy) || 0.5,
-      inset = ['usecase', 'ellipse', 'circle', 'erAttribute'].includes(node.kind) || isDfdBubble(node) ? 0 : 1
+      inset = ['usecase', 'ellipse', 'circle', 'flowConnector', 'erAttribute'].includes(node.kind) || isDfdBubble(node) ? 0 : 1
     return { x: w / 2 + ((w / 2 - inset) * dx) / length, y: h / 2 + ((h / 2 - inset) * dy) / length }
   }
   if (node.kind === 'lifeline') return { x: w / 2, y: Math.max(60, Math.min(h, p.y)) }
@@ -132,7 +133,7 @@ export function contourPoint(node: ContourNode, anchor: Point): Point {
       ? 16
       : node.kind === 'state' || node.kind === 'roundedRectangle' || node.kind === 'dfdProcess'
         ? 12
-        : node.kind === 'terminator'
+        : ['terminator', 'flowStart', 'flowEnd'].includes(node.kind)
           ? Math.min(w, h) / 2
           : ['fork', 'join'].includes(node.kind)
             ? 2

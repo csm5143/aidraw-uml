@@ -12,6 +12,10 @@ export const standardLibraries = {
       'text',
       'document',
       'database',
+      'documentStack',
+      'server',
+      'browserWindow',
+      'queue',
       'triangle',
       'flowData',
       'umlNote',
@@ -49,8 +53,8 @@ export const standardLibraries = {
     lines: [],
   },
   arrows: { name: '箭头与连线', nodes: ['blockArrow', 'step'], lines: 'all' },
-  flowchart: {
-    name: '流程图',
+  flowchartSymbols: {
+    name: '流程图符号',
     nodes: [
       'terminator',
       'rectangle',
@@ -85,12 +89,13 @@ export const standardLibraries = {
 } satisfies Record<string, { name: string; nodes: NodeKind[]; lines: string[] | 'all' }>
 
 export const diagramFamilies = [
-  { label: '需求与行为', types: ['usecase', 'activity', 'sequence', 'state', 'communication'] },
+  { label: '需求与行为', types: ['usecase', 'flowchart', 'activity', 'sequence', 'state', 'communication'] },
   {
     label: '结构与架构',
     types: [
       'functionTree',
       'architecture',
+      'schematic',
       'class',
       'object',
       'component',

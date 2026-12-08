@@ -95,23 +95,25 @@ function simplify(points: Point[]) {
 }
 
 type Port = { side: Side; anchor: Anchor; point: Point; tip: Point }
-function ports(node: DiagramNode, slot: number, count: number, escape: number, constrained?: Side): Port[] {
+function ports(node: DiagramNode, slot: number, count: number, escape: number, constrained?: Side, preferCenter = false): Port[] {
   const frac = count === 1 ? 0.5 : Math.round((0.19 + (0.62 * slot) / (count - 1)) * 10000) / 10000
   const allowedSides = constrained ? [constrained] : isParallelDfdStore(node) ? (['top', 'bottom'] as const) : sides
-  return allowedSides.map((side) => {
+  const distinctSides = count <= 2 || (node.kind === 'flowDiamond' && count <= 4)
+  const positions = preferCenter ? (distinctSides ? [0.5] : [...new Set([0.5, frac])]) : [frac]
+  return allowedSides.flatMap((side) => positions.map((fraction) => {
     const horizontal = side === 'left' || side === 'right'
     const envelope = {
       mode: 'fixed' as const,
-      x: horizontal ? Number(side === 'right') : frac,
-      y: horizontal ? frac : Number(side === 'bottom'),
+      x: horizontal ? Number(side === 'right') : fraction,
+      y: horizontal ? fraction : Number(side === 'bottom'),
     }
-    const anchor = isDfdBubble(node) || ['stateInitial', 'stateFinal', 'choice', 'erRelationship', 'erAttribute'].includes(node.kind)
+    const anchor = ['ellipse', 'circle', 'flowDiamond', 'flowConnector'].includes(node.kind) || isDfdBubble(node) || ['stateInitial', 'stateFinal', 'choice', 'erRelationship', 'erAttribute'].includes(node.kind)
       ? projectAttachment(node, { x: envelope.x * node.width, y: envelope.y * node.height })
       : envelope
     const point = attachmentPoint(node, anchor, node, [node])
     const { x, y } = directions[side]
     return { side, anchor, point, tip: { x: point.x + x * escape, y: point.y + y * escape } }
-  })
+  }))
 }
 
 export function routeOrthogonal(
@@ -123,8 +125,10 @@ export function routeOrthogonal(
   spacing = preferredRouteSpacing(doc.diagramType),
 ) {
   const state = doc.diagramType === 'state'
+  const flowchart = doc.diagramType === 'flowchart'
   const dfd = doc.diagramType === 'dfd'
   const nested =
+    doc.diagramType === 'schematic' ||
     doc.diagramType === 'component' ||
     doc.diagramType === 'deployment' ||
     doc.diagramType === 'package' ||
@@ -188,17 +192,18 @@ export function routeOrthogonal(
     const fromSlot = fromEnds.indexOf(edge.id + '-source')
     const toSlot = toEnds.indexOf(edge.id + '-target')
     const self = from === to
-    const escape = state && self ? 72 : 30
+    const escape = flowchart ? 19 : state && self ? 72 : 30
     const stagger = (slot: number, count: number) =>
-      count > 1 ? (slot % 4) * (dfd ? 10 : count > 2 ? 6 : 0) : 0
+      !flowchart && count > 1 ? (slot % 4) * (dfd ? 10 : count > 2 ? 6 : 0) : 0
     const a = ports(
       from,
       fromSlot,
       fromEnds.length,
       escape + stagger(fromSlot, fromEnds.length),
       facingPort(from, edge),
+      flowchart,
     )
-    const b = ports(to, toSlot, toEnds.length, escape + stagger(toSlot, toEnds.length), facingPort(to, edge))
+    const b = ports(to, toSlot, toEnds.length, escape + stagger(toSlot, toEnds.length), facingPort(to, edge), flowchart)
     const hierarchy = edge.kind === 'generalization' || edge.kind === 'realization'
     const forward = state && to.y > from.y
     const ancestors = enclosing(edge)
@@ -400,7 +405,7 @@ function captionBox(edge: DiagramEdge, caption: string, path: Segment[]) {
   }
 }
 
-function segmentTouchesCaption([a, b]: Segment, box: Box) {
+export function segmentTouchesCaption([a, b]: Segment, box: Box) {
   if (!boundsIntersect([a, b], box, 2)) return false
   if (a.x === b.x || a.y === b.y) return true
   const interval = (from: number, to: number, min: number, max: number) => {

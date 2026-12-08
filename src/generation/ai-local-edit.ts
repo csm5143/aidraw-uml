@@ -16,6 +16,9 @@ import {
   type Diagram,
   type DiagramEdge,
 } from '../core/model'
+import { inspectFlowchart, isFlowchartShape } from '../core/flowchart'
+import { isSchematicShape } from '../core/common-shapes'
+import { directedLineStyle } from '../core/free-lines'
 import { deploymentKinds, isDeploymentKind } from '../core/deployment'
 import {
   assignContainer,
@@ -24,7 +27,7 @@ import {
   isNestedKind,
 } from '../core/containment'
 import { rerouteMovedNestedLinks } from '../core/nested-routing'
-import { canConnect, edgeCaption, edgeDiagramType, isSequenceRelation } from '../core/uml'
+import { canConnect, diagramDefinitions, edgeCaption, edgeDiagramType, isSequenceRelation } from '../core/uml'
 import { contentSize, instanceTitle, memberText } from '../core/notation'
 import { assignLane, fitsLane, laneBounds, SWIMLANE } from '../core/swimlanes'
 import { inspectDrawing } from '../core/checks'
@@ -37,6 +40,7 @@ import {
   separateAiLines,
 } from './ai-local-routing'
 import { measureAiRoutes } from './ai-route-checks'
+import { erAttributeRemovalIntent, isChenDiagram, removeChenAttributes } from './chen-attribute-removal'
 import { applyLayoutOperation, layoutOperations, placeInsertedLaneSteps } from './ai-local-layout'
 import {
   positionSequenceMessage,
@@ -83,6 +87,8 @@ const edgeFields = z
   .object({
     kind: relationSchema.optional(),
     label: text.optional(),
+    direction: z.enum(['forward', 'both', 'none']).optional(),
+    pattern: z.enum(['solid', 'dashed', 'dotted']).optional(),
     guard: text.optional(),
     trigger: text.optional(),
     effect: text.optional(),
@@ -138,6 +144,7 @@ export const localOperationsSchema = z
       z.object({ type: z.literal('editErNode'), id, module: z.string().trim().max(80).optional(), key: z.enum(erKeys).optional() }).strict(),
       z.object({ type: z.literal('setErColumn'), id, column: id.optional(), fields: erColumnSchema.omit({ id: true }).partial() }).strict(),
       z.object({ type: z.literal('removeErColumn'), id, column: id }).strict(),
+      z.object({ type: z.literal('removeChenAttributes'), reflow: z.boolean() }).strict(),
       z.object({ type: z.literal('removeNode'), id }).strict(),
       z.object({ type: z.literal('editRelation'), id, fields: edgeFields }).strict(),
       z.object({ type: z.literal('moveToLane'), id, group: id, lane: id }).strict(),
@@ -247,7 +254,7 @@ export const localOperationsSchema = z
           fields: z.object({ guard: text.optional(), elseGuard: text.optional() }).strict(),
         })
         .strict(),
-      z.object({ type: z.literal('separateLines'), ids: z.array(id).min(1).max(8) }).strict(),
+      z.object({ type: z.literal('separateLines'), ids: z.array(id).min(1).max(8), avoidLabels: z.boolean().optional() }).strict(),
       ...layoutOperations,
     ]),
   )
@@ -264,6 +271,7 @@ export function assertLocalSelection(prompt: string, selection: string[], operat
   )
     return
   const selected = new Set(selection)
+  const selectionOnly = /(?:只|仅)(?:把|将|改|修改|调整|更新|删除)?\s*(?:选中|这(?:条|根|个))/u.test(prompt)
   for (const op of operations) {
     if ((op.type === 'setInstanceClass' || 'slot' in op) && !selected.has(op.id))
       throw Error('属性操作只能修改选中的实例，请核对选区。')
@@ -271,8 +279,11 @@ export function assertLocalSelection(prompt: string, selection: string[], operat
       'ids' in op ? op.ids : op.type === 'positionLabel' || op.type === 'insertMessageGap' ? [op.id] : []
     if (layoutIds.some((id) => !selected.has(id)))
       throw Error('指令引用了画布选区，排版操作只能调整选中的目标。')
+    if (selectionOnly && 'id' in op && op.type !== 'addNode' && op.type !== 'addRelation' && !selected.has(op.id))
+      throw Error('指令只要求调整选中对象，请移除对其他图元的修改。')
   }
   const touchesSelection = operations.some((op) => {
+    if (op.type === 'removeChenAttributes') return false
     if ('ids' in op) return op.ids.some((id) => selected.has(id))
     if (op.type === 'addRelation')
       return (
@@ -387,6 +398,23 @@ const alignmentWords = {
   垂直等距: 'distribute',
 } as const
 
+export function resolveChenAttributeRemoval(
+  prompt: string,
+  { document }: z.infer<typeof localCanvasSchema>,
+) {
+  const intent = erAttributeRemovalIntent(prompt)
+  if (!intent || !isChenDiagram(document)) return
+  if (!document.nodes.some(({ kind }) => kind === 'erAttribute'))
+    return { action: 'reply' as const, message: '这张 E-R 图当前已经省略了属性。' }
+  const operations = [{ type: 'removeChenAttributes' as const, reflow: intent.reflow }]
+  try {
+    buildLocalEdit(document, operations)
+    return { action: 'edit' as const, operations }
+  } catch (error) {
+    return { action: 'question' as const, message: error instanceof Error ? error.message : '请检查图纸上的属性连线。' }
+  }
+}
+
 export function resolveSelectedLayout(
   prompt: string,
   { document, selected }: z.infer<typeof localCanvasSchema>,
@@ -425,14 +453,17 @@ export function resolveSelectedLayout(
       ]
     }
   }
+  const avoidLabels =
+    /^(?:选中(?:的)?(?:这(?:条|根))?|这(?:几根|几条|根|条|些))(?:连线|折线|线)(?:(?:移开|挪开|调整(?:一下)?|重新走线)(?:一点|一些)?[，,]?\s*)?(?:(?:避免|别|不要)(?:压到|挡住|盖住)|绕开)(?:文字|标注|基数)$/u.test(command)
   if (
+    avoidLabels ||
     /^(?:选中(?:的)?|这(?:几根|几条|根|条|些))(?:重叠的)?(?:线|连线|折线)(?:分开|错开|拉开|疏开|加大间距|重新走线|绕开图形)(?:一点|一些)?$/u.test(
       command,
     )
   ) {
     if (!edges.length || edges.length > 8)
       return { action: 'question' as const, message: '请先选中 1 到 8 条要调整路径的连线。' }
-    operations = [{ type: 'separateLines', ids: edges }]
+    operations = [{ type: 'separateLines', ids: edges, ...(avoidLabels && { avoidLabels }) }]
   }
   if (!operations) return
   if (nodes.length > 40 && operations[0].type !== 'separateLines')
@@ -593,6 +624,7 @@ const renameKinds: Partial<Record<string, Diagram['nodes'][number]['kind'][]>> =
   用例: ['usecase'],
   参与者: ['actor'],
   类: ['class'],
+  实体: ['erEntity', 'erTable'],
   接口: ['interface'],
   状态: ['state'],
   动作: ['action'],
@@ -602,14 +634,17 @@ const renameKinds: Partial<Record<string, Diagram['nodes'][number]['kind'][]>> =
   对象: ['objectInstance'],
   实例: ['objectInstance'],
 }
+const renameAsType = /^(?:接口|类|普通状态|终止状态|异步消息|同步消息|返回消息|决策|动作)$/u
+const explicitRename = /改名|重命名|(?:名称|文字|文本|标签)\s*(?:改成|改为)/u
+const keepConnections = /(?:[，,]\s*(?:并(?:且)?\s*)?|并(?:且)?\s*)(?:沿用|保留)(?:它的?|该实体的?)?(?:现有|原有|原来的?)的?(?:连线|连接|关系)[。！!]?$/u
 
 export function resolveSelectedRename(
   prompt: string,
   { document, selected }: z.infer<typeof localCanvasSchema>,
 ) {
   const match =
-    /^(?:请\s*)?(?:(?:把|将)\s*)?(?:选中(?:的)?|这(?:个|条))\s*(图形|节点|用例|参与者|类|接口|对象|实例|状态|动作|生命线|消息|子包|包)(?:的(?:名称|文字|文本))?\s*(?:改名(?:为|叫)|重命名(?:为|成)|(?:改成|改为))\s*(?:「([^」\n]+)」|“([^”\n]+)”|"([^"\n]+)"|([^，,；;。！？!?\n「」“”"]+?))\s*[。！!]?$/.exec(
-      prompt.trim(),
+    /^(?:请\s*)?(?:(?:把|将)\s*)?(?:选中(?:的)?|这(?:个|条|根))\s*(图形|节点|用例|参与者|实体|类|接口|对象|实例|状态|动作|生命线|消息|连线|线|子包|包)(?:的(?:名称|文字|文本|标签))?\s*(?:改名(?:为|叫)|重命名(?:为|成)|(?:改成|改为))\s*(?:「([^」\n]+)」|“([^”\n]+)”|"([^"\n]+)"|([^，,；;。！？!?\n「」“”"]+?))\s*[。！!]?$/.exec(
+      prompt.trim().replace(keepConnections, ''),
     )
   if (!match) return
   const [, kind, quoted, doubleQuoted, asciiQuoted, bare] = match
@@ -621,22 +656,52 @@ export function resolveSelectedRename(
   const next = name.safeParse(quoted ?? doubleQuoted ?? asciiQuoted ?? bare)
   if (!next.success) return
   if (
-    !/改名|重命名|(?:名称|文字|文本)\s*(?:改成|改为)/u.test(prompt) &&
-    (bare || /^(?:接口|类|普通状态|终止状态|异步消息|同步消息|返回消息|决策|动作)$/u.test(next.data))
+    !explicitRename.test(prompt) && (bare || renameAsType.test(next.data))
   )
     return
   const nodes = document.nodes.filter(
     ({ id, kind: nodeKind }) =>
       selected.includes(id) && (!renameKinds[kind] || renameKinds[kind]?.includes(nodeKind)),
   )
-  const messages = document.edges.filter(({ id, kind }) => selected.includes(id) && isSequenceRelation(kind))
-  const target = kind === '消息' ? messages[0] : nodes[0]
+  const edge = /^(?:消息|连线|线)$/u.test(kind)
+  const target = edge
+    ? document.edges.find((item) => selected.includes(item.id) && (kind !== '消息' || isSequenceRelation(item.kind)))
+    : nodes[0]
   if (selected.length !== 1 || !target)
     return { action: 'question' as const, message: `请在画布上只选中一个要改名的${kind}，再发送这条指令。` }
-  const operations: Operation[] =
-    kind === '消息'
-      ? [{ type: 'editRelation', id: target.id, fields: { label: next.data } }]
-      : [{ type: 'rename', id: target.id, name: next.data }]
+  return renameLocalTarget(document, target.id, next.data, edge)
+}
+
+export function resolveNamedRename(prompt: string, { document, selected }: z.infer<typeof localCanvasSchema>) {
+  const text = prompt.trim().replace(keepConnections, '')
+  const scope = /^(?:请\s*)?(?:只\s*)?(?:把|将)\s*(?:「([^」\n]+)」|([^「\n]+?))(?:里(?:面)?|中)的/u.exec(text)
+  const drawing = scope && (scope[1] ?? scope[2]).trim()
+  if (drawing && drawing !== document.title && drawing !== diagramDefinitions[document.diagramType].name &&
+      drawing !== '当前图' && drawing !== '这张图') return
+  const command = scope ? '把' + text.slice(scope[0].length) : text
+  const match = /^(?:请\s*)?(?:只\s*)?(?:把|将)\s*「([^」\n]+)」(?:的(?:名称|标签|文字|文本))?\s*(?:改名为|重命名为|改成|改为)\s*「([^」\n]+)」(?:[，,]\s*(?:其余|其他)(?:保持不变|不用改|不变|别动))?[。！!]?$/.exec(command)
+  if (!match) return
+  const [, label, replacement] = match
+  const next = name.safeParse(replacement)
+  if (!next.success || (!explicitRename.test(command) && renameAsType.test(next.data))) return
+  const matches = [
+    ...document.nodes.filter((node) => node.kind !== 'freehand' && node.label.trim() === label.trim())
+      .map(({ id }) => ({ id, edge: false })),
+    ...document.edges.filter((edge) => edge.label?.trim() === label.trim())
+      .map(({ id }) => ({ id, edge: true })),
+  ]
+  if (!matches.length) return
+  const target = matches.length === 1 ? matches[0] : selected.length === 1
+    ? matches.find(({ id }) => id === selected[0]) : undefined
+  if (!target)
+    return { action: 'question' as const, message: `有多个图元名为「${label}」。请选中要修改的节点或连线后重新发送。` }
+  return renameLocalTarget(document, target.id, next.data, target.edge)
+}
+
+function renameLocalTarget(document: Diagram, id: string, label: string, edge: boolean) {
+  const operations: Operation[] = edge
+    ? [{ type: 'editRelation', id, fields: { label } }]
+    : [{ type: 'rename', id, name: label }]
   try {
     buildLocalEdit(document, operations)
     return { action: 'edit' as const, operations }
@@ -782,18 +847,19 @@ export function resolveCompositeReconnect(
   }
 }
 
-export function describeLocalCanvas(canvas: z.infer<typeof localCanvasSchema>, geometry = true) {
+export function describeLocalCanvas(canvas: z.infer<typeof localCanvasSchema>, geometry = true, prompt = '') {
   const { document: doc, selected } = semanticCanvas(canvas)
-  const priority = new Set(selected)
-  for (const e of doc.edges)
-    if (priority.has(e.id)) {
-      priority.add(e.source)
-      priority.add(e.target)
-    }
-  const nodes = doc.nodes.toSorted((a, b) => Number(priority.has(b.id)) - Number(priority.has(a.id)))
+  const quoted = new Set(Array.from(prompt.matchAll(/[「“《]([^」”》]+)[」”》]/gu), ([, label]) => label.trim()))
+  const named = new Set([...doc.nodes, ...doc.edges]
+    .filter(({ id, label }) => quoted.has(id) || (!!label && quoted.has(label.trim()))).map(({ id }) => id))
+  const selection = new Set(selected)
+  const endpoints = new Set(doc.edges.filter(({ id }) => selection.has(id) || named.has(id))
+    .flatMap(({ source, target }) => [source, target]))
+  const rank = (id: string) => selection.has(id) ? 3 : named.has(id) ? 2 : endpoints.has(id) ? 1 : 0
+  const nodes = doc.nodes.toSorted((a, b) => rank(b.id) - rank(a.id))
   const messageOrder = new Map(sequenceMessages(doc).map((edge, index) => [edge.id, index + 1]))
   const edges = doc.edges.toSorted((a, b) =>
-    Number(priority.has(b.id)) - Number(priority.has(a.id)) ||
+    rank(b.id) - rank(a.id) ||
     (messageOrder.get(a.id) ?? Infinity) - (messageOrder.get(b.id) ?? Infinity),
   )
   const limit = 90
@@ -849,6 +915,7 @@ export function describeLocalCanvas(canvas: z.infer<typeof localCanvasSchema>, g
         branches: sequenceBranches(doc, e).map((branch) => ({ ...branch, guard: sequenceGuard(doc, branch) })),
       }),
       label: e.label,
+      ...(doc.diagramType === 'schematic' && e.kind === 'freeLine' ? { lineStyle: e.lineStyle } : {}),
       messages: e.messages,
       guard: e.guard,
       trigger: e.trigger,
@@ -870,7 +937,7 @@ export function describeLocalCanvas(canvas: z.infer<typeof localCanvasSchema>, g
     let remaining = allowance
     for (const item of items) {
       const size = JSON.stringify(item).length
-      if (size > remaining) break
+      if (size > remaining) continue
       remaining -= size
       retained.push(item)
     }
@@ -902,6 +969,8 @@ function find<T extends { id: string }>(items: T[], id: string, type: string) {
 
 function placeNode(doc: Diagram, operation: Extract<Operation, { type: 'addNode' }>) {
   if (
+    !(doc.diagramType === 'schematic' && isSchematicShape(operation.kind)) &&
+    !(doc.diagramType === 'flowchart' && isFlowchartShape(operation.kind)) &&
     ![
       ...deploymentKinds,
       ...erKinds,
@@ -992,6 +1061,10 @@ function placeNode(doc: Diagram, operation: Extract<Operation, { type: 'addNode'
 function checkRelation(doc: Diagram, edge: DiagramEdge) {
   if (edge.kind === 'freeLine') {
     if (edge.source && edge.source === edge.target) throw Error('自由线的两个端点不能接在同一个图形。')
+    if (doc.diagramType === 'schematic' && edge.source && edge.target &&
+      !canConnect('schematic', find(doc.nodes, edge.source, '起点').kind,
+        find(doc.nodes, edge.target, '终点').kind, edge.kind))
+      throw Error('示意图连线需要接到分组框里的具体图形。')
     return
   }
   const a = find(doc.nodes, edge.source, '起点'),
@@ -1056,6 +1129,7 @@ function patchRelation(doc: Diagram, edge: DiagramEdge, fields: z.infer<typeof e
   const permitted = [
     'kind',
     'label',
+    ...(doc.diagramType === 'schematic' && kind === 'freeLine' ? ['direction', 'pattern'] : []),
     ...(type === 'activity' ? ['guard'] : []),
     ...(type === 'state' ? ['trigger', 'guard', 'effect'] : []),
     ...(type === 'er' && kind !== 'erAttributeLink'
@@ -1095,7 +1169,10 @@ function patchRelation(doc: Diagram, edge: DiagramEdge, fields: z.infer<typeof e
     ] as const)
       if (!permitted.includes(key)) delete edge[key]
   }
-  Object.assign(edge, fields)
+  const { direction, pattern, ...metadata } = fields
+  Object.assign(edge, metadata)
+  if (direction) edge.lineStyle = directedLineStyle(direction, pattern ?? edge.lineStyle?.pattern)
+  else if (pattern && edge.lineStyle) edge.lineStyle = { ...edge.lineStyle, pattern }
   if (kind === 'erParticipation') {
     for (const end of ['sourceMultiplicity', 'targetMultiplicity'] as const)
       if (fields[end] !== undefined) edge[end] = fields[end].trim().toUpperCase()
@@ -1177,13 +1254,20 @@ export function buildLocalEdit(
   base: Diagram,
   raw: unknown,
   compareTo = base,
-  { removeObsoleteFlowNodes = false } = {},
+  { removeObsoleteFlowNodes = false, prompt = '' } = {},
 ): LocalCandidate {
   const operations = localOperationsSchema.safeParse(raw)
   if (!operations.success) throw Error('改图操作的类型或字段有误。')
   const validated = validateDiagram(base)
   const original = compareTo === base ? validated : validateDiagram(compareTo)
   const doc = clone(validated)
+  const removeAttributes = operations.data.find((op) => op.type === 'removeChenAttributes')
+  if (removeAttributes) {
+    if (operations.data.length !== 1) throw Error('请单独提交移除整图属性的操作。')
+    const warnings = removeChenAttributes(doc, removeAttributes.reflow)
+    const document = validateDiagram(doc)
+    return { document, changes: describeChanges(original, document), warnings }
+  }
   const nodesWithContent = new Set<string>()
   const used = new Set([...doc.nodes, ...doc.edges].map(({ id }) => id))
   const reserve = (id: string) => {
@@ -1193,7 +1277,7 @@ export function buildLocalEdit(
   const touchedEdges = new Set<string>()
   const reroute = new Set<string>()
   const expectedProviders = new Map<string, string>()
-  for (const op of operations.data) {
+  for (const op of operations.data.filter((op) => op.type !== 'removeChenAttributes')) {
     if (
       op.type === 'alignNodes' ||
       op.type === 'nudgeNodes' ||
@@ -1204,7 +1288,7 @@ export function buildLocalEdit(
       continue
     }
     if (op.type === 'separateLines') {
-      separateAiLines(doc, op.ids)
+      separateAiLines(doc, op.ids, op.avoidLabels)
       continue
     }
     if (op.type === 'addNode') {
@@ -1213,9 +1297,11 @@ export function buildLocalEdit(
       continue
     }
     if (op.type === 'addRelation') {
-      if (op.kind === 'freeLine') throw Error('请使用图形之间的 UML 关系，或在画布添加自由线。')
+      if (op.kind === 'freeLine' && doc.diagramType !== 'schematic')
+        throw Error('请使用图形之间的 UML 关系，或在画布添加自由线。')
       reserve(op.id)
       const edge = { ...makeEdge(op.source, op.target, op.kind), id: op.id }
+      if (op.kind === 'freeLine') edge.lineStyle = directedLineStyle('forward')
       if (['aggregation', 'composition'].includes(op.kind) && !op.fields?.wholeEnd)
         throw Error('新增聚合或组合时请指定整体端。')
       if (op.fields) patchRelation(doc, edge, op.fields)
@@ -1225,10 +1311,10 @@ export function buildLocalEdit(
       touchedEdges.add(op.id)
       if (
         edge.kind === 'controlFlow' ||
+        edge.kind === 'flowArrow' ||
         edge.kind === 'transition' ||
         edge.kind === 'dfdFlow' ||
-        doc.diagramType === 'er' ||
-        doc.diagramType === 'class' ||
+        ['er', 'class', 'schematic'].includes(doc.diagramType) ||
         isCompositeConnector(edge.kind) ||
         ['component', 'deployment', 'package', 'object', 'communication', 'profile'].includes(
           edgeDiagramType(doc, edge),
@@ -1289,7 +1375,7 @@ export function buildLocalEdit(
             edge[end] = to
             edge[`${end}Anchor`] = { mode: 'auto' }
             delete edge[`${end}Point`]
-            if (['controlFlow', 'transition', 'dfdFlow'].includes(edge.kind) || ['class', 'er'].includes(doc.diagramType))
+            if (['controlFlow', 'flowArrow', 'transition', 'dfdFlow'].includes(edge.kind) || ['class', 'er', 'schematic'].includes(doc.diagramType))
               reroute.add(edge.id)
             if (isCompositeConnector(edge.kind)) reroute.add(edge.id)
             if (
@@ -1310,6 +1396,8 @@ export function buildLocalEdit(
     if (op.type === 'removeNode') {
       if (
         !node.instance &&
+        !(doc.diagramType === 'schematic' && isSchematicShape(node.kind)) &&
+        !(doc.diagramType === 'flowchart' && isFlowchartShape(node.kind)) &&
         !(erKinds as readonly string[]).includes(node.kind) &&
         !(dfdKinds as readonly string[]).includes(node.kind) &&
         (!removeObsoleteFlowNodes || !['action', 'state', 'decision', 'choice', 'merge'].includes(node.kind))
@@ -1504,7 +1592,12 @@ export function buildLocalEdit(
     const newIssues = inspectDfd(doc).filter(({ code, id, message }) => !oldIssues.has(JSON.stringify([code, id, message])))
     if (newIssues.length) throw Error(newIssues.slice(0, 3).map(({ message }) => message).join(' '))
   }
-  if (['activity', 'class', 'component', 'state', 'er', 'dfd'].includes(doc.diagramType)) {
+  if (doc.diagramType === 'flowchart') {
+    const existing = new Set(inspectFlowchart(validated).map(({ code, id }) => JSON.stringify([code, id])))
+    const added = inspectFlowchart(doc).find(({ code, id }) => !existing.has(JSON.stringify([code, id])))
+    if (added) throw Error(added.message)
+  }
+  if (['activity', 'class', 'component', 'state', 'er', 'dfd', 'schematic', 'flowchart'].includes(doc.diagramType)) {
     const warning =
       doc.diagramType === 'activity'
         ? routeEditedActivity(validated, doc, reroute, positionedLabels)
@@ -1512,7 +1605,9 @@ export function buildLocalEdit(
     if (warning) layoutWarnings.push(warning)
   }
   if (doc.diagramType === 'state' && doc.edges.length <= 55 && doc.nodes.length <= 80) {
-    const labels = new Set([...touchedEdges].filter((id) => !positionedLabels.has(id)))
+    const keepPositions = /(?:保留|保持)(?:原有|原来|原先|原)?[^，。；\n]{0,30}(?:布局|排版|标注位置)|(?:布局|排版|标注位置)(?:保持)?不变/u.test(prompt)
+    const labels = new Set([...touchedEdges].filter((id) => !positionedLabels.has(id) &&
+      (!keepPositions || reroute.has(id) || !validated.edges.some((edge) => edge.id === id))))
     if (labels.size && positionStateTransitionCaptions(doc, labels))
       layoutWarnings.push('部分状态转移标注空间不足，请在预览中核对。')
     const previous = new Set(stateCaptionConflicts(original).map(({ id }) => id))

@@ -2,14 +2,28 @@ import { expect, it, vi } from 'vitest'
 import { generateWithAi } from '../../server/diagram-ai'
 import { aiChatRequestSchema } from './ai-chat'
 import { findDraftOmissions } from './ai-draft-coverage'
+
 import {
   collectionPlanSchema,
+  collectionDeliveryStatus,
   collectionReplyTarget,
   readCollectionPlan,
   wantsCollection,
   withCollectionReply,
   type AiCollectionBatch,
 } from './ai-collection'
+import { activitySamples } from './activity-samples'
+import { compileAiDraft } from './ai-draft'
+
+it('recognizes a numeric timeout in the transition that already enforces it', () => {
+  const sources = ['待补正期间不计审批时限，不触发超时撤销。']
+  const review = (trigger: string) => findDraftOmissions('state', {
+    states: [{ name: '已撤销' }], transitions: [{ trigger }],
+  }, { latest: '画状态图', sources })
+  expect(review('满48小时未审批')).toEqual([])
+  expect(review('超48小时未审批')).toEqual([])
+  expect(review('提交申请').join('')).toContain('超时或逾期')
+})
 
 const batch: AiCollectionBatch = {
   id: 'batch',
@@ -97,6 +111,34 @@ it('does not diagnose a missing generic failure merely from an exception heading
       sources: ['计费失败时，需要人工处理。'],
     }),
   ).toContainEqual(expect.stringContaining('失败或异常'))
+})
+
+it('passes the original source once and keeps delivery checks scoped to the task', async () => {
+  const source = { type: 'text', name: '任务书.txt', text: '送修登记。另一张出库图需要处理盘点失败。' }
+  const spec = activitySamples[0]
+  const config = { baseUrl: 'https://model.example', apiKey: 'fixture', model: 'fixture' }
+  const call = vi.fn<typeof fetch>(async (_url, init) => {
+    const { messages } = JSON.parse(String(init?.body))
+    const context = JSON.parse(messages[1].content)
+    expect(context.files).toEqual([{ ...source, original: true }])
+    expect(context.coursework.brief).toBeUndefined()
+    expect(context.coursework.rules).toEqual(['保留送修编号'])
+    expect(messages[1].content.split(source.text)).toHaveLength(2)
+    return Response.json({ choices: [{ message: { content: JSON.stringify(spec) } }] })
+  })
+  const answer = await generateWithAi({
+    mode: 'chat', collectionMode: 'activity', prompt: '画「送修登记活动图」。',
+    history: [{ role: 'user', text: source.text }, { role: 'user', text: '补充课设规则：保留送修编号' }],
+    attachments: [], collectionSources: [source],
+    coursework: { brief: source.text, rules: ['保留送修编号', '保留送修编号'], drawings: [] },
+  }, config, new AbortController().signal, call)
+  expect(answer).not.toHaveProperty('coverageWarnings')
+  expect(call).toHaveBeenCalledOnce()
+  const candidate = compileAiDraft('activity', spec)
+  const task = { kind: 'activity' as const, title: '送修登记活动图', requirements: '', candidate }
+  expect(collectionDeliveryStatus([task, batch.tasks[0]])).toBe('checked')
+  expect(collectionDeliveryStatus([{ ...task, coverageWarnings: ['可能遗漏异常分支'] }, batch.tasks[0]])).toBe('pending')
+  expect(collectionDeliveryStatus([task, batch.tasks[1]])).toBeUndefined()
 })
 
 it('routes explicit supplements to precisely one waiting task and recognizes newer kinds in batch requests', () => {

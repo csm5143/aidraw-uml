@@ -494,7 +494,7 @@ export class CanvasAdapter {
         minHeight: (node) => {
           const doc = this.engine.getSnapshot().document
           const model = doc.nodes.find((n) => n.id === node.id)
-          return model && isNestedKind(model.kind)
+          return model && isNestedKind(model.kind, engine.getSnapshot().document.diagramType)
             ? minimumResizeSize(model, doc.nodes).height
             : minimumSize(node.getData().kind).height
         },
@@ -1315,7 +1315,7 @@ export class CanvasAdapter {
     try {
       if (!this.resized.size) {
         const moved = doc.nodes.filter((n) => {
-          if (!isNestedKind(n.kind)) return false
+          if (!isNestedKind(n.kind, doc.diagramType)) return false
           const was = original.nodes.find((old) => old.id === n.id)!
           return Math.abs(n.x - was.x) > 0.001 || Math.abs(n.y - was.y) > 0.001
         })

@@ -52,7 +52,7 @@ export const erColumnSchema = z
 
 export const erDiagramPattern =
   /(?:系统\s*)?(?:E\s*[-‐‑–—－]?\s*R\s*(?:图|D\b|diagram\b)|实体\s*[-－—]?\s*(?:关系|(?:及(?:其)?)?属性)图)/iu
-export const systemErPattern = /(?:系统|全系统|全局)\s*(?:的\s*)?(?:E\s*[-‐‑–—－]?\s*R|实体)/iu
+export const systemErPattern = /(?:系统|全系统|全局|总体)\s*(?:的\s*)?(?:E\s*[-‐‑–—－]?\s*R|实体)|(?:E\s*[-‐‑–—－]?\s*R|实体关系)\s*(?:总图|总体图)/iu
 export const erImageRedraw = (prompt: string) =>
   erDiagramPattern.test(prompt) &&
   /(?:按|照着?|参考|根据|依据).{0,16}(?:参考图|截图|图片|图|附件)|重画|重绘|转成(?:可编辑)?/u.test(prompt) &&
@@ -117,8 +117,11 @@ export function inspectEr(doc: Diagram): Issue[] {
   const issues: Issue[] = []
   const nodes = new Map(doc.nodes.map((node) => [node.id, node]))
   const connected = new Set<string>()
+  const relationshipEntities = new Set<string>()
   const participants = new Map<string, number>()
   const owned = new Map<string, Set<string>>()
+  const systemOverview = doc.erScope === 'system' &&
+    doc.nodes.filter(({ kind }) => kind === 'erEntity' || kind === 'erTable').length > 1
   for (const edge of doc.edges) {
     const source = nodes.get(edge.source), target = nodes.get(edge.target)
     if (!source || !target) continue
@@ -134,6 +137,7 @@ export function inspectEr(doc: Diagram): Issue[] {
     } else if (edge.kind === 'erParticipation' || edge.kind === 'erForeignKey') {
       for (const [end, node] of [['source', source], ['target', target]] as const) {
         if (node.kind === 'erRelationship') participants.set(node.id, (participants.get(node.id) ?? 0) + 1)
+        else relationshipEntities.add(node.id)
         if (hasErCardinality(edge, node.kind) && !edge[`${end}Multiplicity`]) {
           const relation = source.kind === 'erRelationship' ? source.label : target.kind === 'erRelationship' ? target.label : edge.label
           issues.push({ code: 'er.unspecified-cardinality', id: edge.id, ids: [edge.id, node.id], severity: 'info',
@@ -145,6 +149,9 @@ export function inspectEr(doc: Diagram): Issue[] {
   for (const node of doc.nodes) {
     if (node.kind === 'erAttribute' && !connected.has(node.id)) issues.push({ code: 'er.unowned-attribute', id: node.id,
       severity: 'warning', message: `属性「${node.label}」未连接所属实体或联系。` })
+    if (systemOverview && (node.kind === 'erEntity' || node.kind === 'erTable') && !relationshipEntities.has(node.id))
+      issues.push({ code: 'er.isolated-entity', id: node.id, severity: 'warning',
+        message: `实体「${node.label}」未接入总图的联系，请核对关系依据。` })
     const count = participants.get(node.id) ?? 0
     if (node.kind === 'erRelationship' && (count === 1 || (!count && doc.erScope === 'system')))
       issues.push({ code: 'er.incomplete-relationship', id: node.id, severity: 'warning', message: `联系「${node.label}」的参与端不完整。` })

@@ -167,7 +167,7 @@ function notationParts(n: DiagramNode, containsItems: boolean, portInward: boole
     })
   if (n.kind === 'functionRoot' || n.kind === 'functionModule') {
     rect(0, 0, w, h)
-    const vertical = n.kind === 'functionModule'
+    const vertical = n.kind === 'functionModule' && !n.functionTextHorizontal
     const width = w - 16
     const lines = vertical ? verticalLabelRows(n.label) : wrapLabel(n.label, width, f)
     txt(lines.join('\n'), w / 2, h / 2 - (lines.length - 1) * f * 0.7, width, {
@@ -323,29 +323,60 @@ function notationParts(n: DiagramNode, containsItems: boolean, portInward: boole
         `M0 ${h * 0.18} A${w / 2} ${h * 0.18} 0 0 1 ${w} ${h * 0.18} V${h * 0.82} A${w / 2} ${h * 0.18} 0 0 1 0 ${h * 0.82} Z`,
       )
       path(`M0 ${h * 0.18} A${w / 2} ${h * 0.18} 0 0 0 ${w} ${h * 0.18}`, { fill: 'none' })
+    } else if (n.kind === 'documentStack') {
+      const sheet = (x: number, y: number) => {
+        const right = x + w * 0.86, fold = Math.min(16, h * 0.2), bottom = y + h * 0.82
+        path(`M${x} ${y} H${right - fold} L${right} ${y + fold} V${bottom} H${x} Z`)
+        path(`M${right - fold} ${y} V${y + fold} H${right}`, { fill: 'none' })
+      }
+      sheet(w * 0.14, 0)
+      sheet(w * 0.07, h * 0.09)
+      sheet(0, h * 0.18)
+    } else if (n.kind === 'server') {
+      rect(0, 0, w, h, { rx: 4 })
+      for (const y of [0.095, 0.255]) {
+        rect(w * 0.065, h * y, w * 0.87, h * 0.12, { rx: 2, fill: 'none' })
+        path(`M${w * 0.69} ${h * (y + 0.06)} h${w * 0.14}`, { fill: 'none' })
+        parts.push({
+          tag: 'circle', attrs: { cx: w * 0.14, cy: h * (y + 0.06), r: 1.7, fill: stroke, stroke: 'none' },
+        })
+      }
+    } else if (n.kind === 'browserWindow') {
+      rect(0, 0, w, h, { rx: 8 })
+      const top = h * 0.26
+      path(`M0 ${top} H${w}`, { fill: 'none' })
+      for (const x of [0.08, 0.13, 0.18]) parts.push({
+        tag: 'circle', attrs: { cx: w * x, cy: top / 2, r: 2.2, fill: stroke, stroke: 'none' },
+      })
+      rect(w * 0.27, top * 0.26, w * 0.61, top * 0.48, { rx: 3, fill: 'none' })
+    } else if (n.kind === 'queue') {
+      rect(0, 0, w, h, { rx: 6 })
+      path(`M0 ${h * 0.33} H${w} M${w / 3} 0 V${h * 0.33} M${w * 2 / 3} 0 V${h * 0.33}`, { fill: 'none' })
     } else if (n.kind === 'delay') {
       path(`M0 0 H${w * 0.69} A${w * 0.31} ${h / 2} 0 0 1 ${w * 0.69} ${h} H0 Z`)
     } else if (polygon) {
       path(polygon.map(([x, y], i) => `${i ? 'L' : 'M'}${x * w} ${y * h}`).join(' ') + ' Z')
       if (n.kind === 'umlNote') path(`M${w * 0.88} 0 V${h * 0.22} H${w}`, { fill: 'none' })
-    } else if (n.kind === 'ellipse' || n.kind === 'circle') {
+    } else if (n.kind === 'ellipse' || n.kind === 'circle' || n.kind === 'flowConnector') {
       circle(0)
     } else if (n.kind === 'flowDiamond') {
       path(`M${w / 2} 0 L${w} ${h / 2} L${w / 2} ${h} L0 ${h / 2} Z`)
     } else {
       rect(0, 0, w, h, {
-        rx: n.kind === 'terminator' ? Math.min(w, h) / 2 : n.kind === 'roundedRectangle' ? 12 : 0,
+        rx: ['terminator', 'flowStart', 'flowEnd'].includes(n.kind) ? Math.min(w, h) / 2 : n.kind === 'roundedRectangle' ? 12 : 0,
         ...(n.kind === 'groupFrame' ? { fill: 'none', strokeDasharray: '7 5' } : {}),
       })
       if (n.kind === 'subprocess') path(`M${w * 0.12} 0 V${h} M${w * 0.88} 0 V${h}`, { fill: 'none' })
     }
     const labelWidth =
       w * (n.kind === 'star' ? 0.39 : n.kind === 'triangle' || n.kind === 'blockArrow' ? 0.54 : n.kind === 'flowDiamond' ? 0.57 : 0.74)
-    const labelX = n.kind === 'blockArrow' ? w * 0.35 : w / 2
+    const labelX = n.kind === 'blockArrow' ? w * 0.35 : n.kind === 'documentStack' ? w * 0.43 : w / 2
     const lines = wrapLabel(n.label, labelWidth, f)
     const labelY =
       n.kind === 'callout' ? h * 0.39 :
-      n.kind === 'groupFrame' ? 16 : h * (n.kind === 'triangle' ? 0.69 : n.kind === 'database' ? 0.57 : 0.5)
+      n.kind === 'groupFrame' ? 16 : h * (n.kind === 'triangle' ? 0.69 :
+        n.kind === 'server' ? 0.71 : ['browserWindow', 'queue'].includes(n.kind) ? 0.66 :
+          n.kind === 'documentStack' || n.kind === 'database' ? 0.57 : 0.5)
     txt(n.label, labelX, labelY - (lines.length - 1) * f * 0.7, labelWidth, { textAnchor: 'middle' })
     return parts
   }

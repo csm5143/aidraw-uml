@@ -12,6 +12,7 @@ const fixesSchema = z
   .strict()
 
 const editable = {
+  activity: { steps: ['roleId', 'label'] },
   state: {
     states: ['name', 'entry', 'do', 'exit'],
     transitions: ['source', 'target', 'trigger', 'guard', 'effect'],
@@ -24,7 +25,7 @@ const record = (input: unknown): input is Record<string, unknown> =>
   !!input && typeof input === 'object' && !Array.isArray(input)
 
 export function canRepairDraft(kind: unknown): kind is RepairKind {
-  return kind === 'state' || kind === 'dfd'
+  return kind === 'activity' || kind === 'state' || kind === 'dfd'
 }
 
 function allow(kind: RepairKind, issue: AiDiagnostic) {

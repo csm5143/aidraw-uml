@@ -17,6 +17,8 @@ export const functionTreeNames = [
   '功能模块图',
   '功能模块结构图',
   '功能分解图',
+  '总体功能框架图',
+  '功能框架图',
 ] as const
 export const FUNCTION_TREE_LIMITS = { functions: 72, depth: 5, name: 32 }
 const id = z.string().trim().min(1).max(64)
@@ -38,6 +40,7 @@ export const functionTreeSchema = z
     diagramType: z.literal('functionTree'),
     title: name(100),
     root: name(100),
+    orientation: z.enum(['topDown', 'leftRight']).optional(),
     functions: z.array(functionsSchema).min(1).max(FUNCTION_TREE_LIMITS.functions),
   })
   .strict()
@@ -74,7 +77,8 @@ const groupGap = 34
 const levelGap = 80
 
 export function compileFunctionTree(input: unknown): Candidate {
-  const { title, root, functions } = validateFunctionTree(input)
+  const { title, root, functions, orientation } = validateFunctionTree(input)
+  const sideways = orientation === 'leftRight'
   const doc = emptyDiagram('functionTree')
   doc.title = title
   const byParent = new Map<string | undefined, FunctionItem[]>()
@@ -92,27 +96,31 @@ export function compileFunctionTree(input: unknown): Candidate {
     const node = makeNode(depth ? 'functionModule' : 'functionRoot', { x: 0, y: 0 })
     node.label = label
     node.style.fontSize = depth ? 20 : 26
-    node.width = depth ? moduleWidth : Math.min(700, Math.max(248, Array.from(label).length * 26 + 36))
-    const rows = depth ? verticalLabelRows(label) : wrapLabel(label, node.width - 16, node.style.fontSize)
+    node.width = sideways ? (depth ? 210 : 256) :
+      depth ? moduleWidth : Math.min(700, Math.max(248, Array.from(label).length * 26 + 36))
+    if (sideways && depth) node.functionTextHorizontal = true
+    const rows = depth && !sideways ? verticalLabelRows(label) : wrapLabel(label, node.width - 16, node.style.fontSize)
     const height = Math.ceil(rows.length * node.style.fontSize * 1.4 + (depth ? 24 : 28))
-    heights[depth] = Math.max(heights[depth] ?? 0, height)
+    node.height = height
+    heights[depth] = Math.max(heights[depth] ?? 0, sideways ? node.width : height)
     const children = (byParent.get(key) ?? []).map(({ id, name }) => build(name, depth + 1, id))
-    return { node, children, width: Math.max(node.width, span(children)) }
+    return { node, children, width: Math.max(sideways ? height : node.width, span(children)) }
   }
   const tree = build(root, 0)
   const rows = heights.reduce<number[]>((ys, height, i) => [...ys, ys[i] + height + levelGap], [0])
   const connect = (from: DiagramNode | Point, to: DiagramNode | Point) => {
     const edge = makeEdge('id' in from ? from.id : '', 'id' in to ? to.id : '', 'freeLine')
     edge.lineStyle = { pattern: 'solid', start: 'none', end: 'none' }
-    if ('id' in from) edge.sourceAnchor = presetAnchor('bottom')
+    if ('id' in from) edge.sourceAnchor = presetAnchor(sideways ? 'right' : 'bottom')
     else edge.sourcePoint = from
-    if ('id' in to) edge.targetAnchor = presetAnchor('top')
+    if ('id' in to) edge.targetAnchor = presetAnchor(sideways ? 'left' : 'top')
     else edge.targetPoint = to
     doc.edges.push(edge)
   }
-  const center = (node: DiagramNode) => node.x + node.width / 2
+  const center = (node: DiagramNode) => sideways ? node.y + node.height / 2 : node.x + node.width / 2
   const place = ({ node, children, width }: Branch, x: number, depth: number) => {
-    Object.assign(node, { x: x + (width - node.width) / 2, y: rows[depth], height: heights[depth] })
+    if (sideways) Object.assign(node, { x: rows[depth], y: x + (width - node.height) / 2, width: heights[depth] })
+    else Object.assign(node, { x: x + (width - node.width) / 2, y: rows[depth], height: heights[depth] })
     doc.nodes.push(node)
     const childGap = gap(children)
     let left = x + (width - span(children)) / 2
@@ -122,10 +130,11 @@ export function compileFunctionTree(input: unknown): Candidate {
     }
     if (children.length === 1) connect(node, children[0].node)
     if (children.length < 2) return
-    const y = node.y + node.height + levelGap / 2
-    connect(node, { x: center(node), y })
-    connect({ x: center(children[0].node), y }, { x: center(children.at(-1)!.node), y })
-    for (const child of children) connect({ x: center(child.node), y }, child.node)
+    const line = (sideways ? node.x + node.width : node.y + node.height) + levelGap / 2
+    const point = (offset: number): Point => sideways ? { x: line, y: offset } : { x: offset, y: line }
+    connect(node, point(center(node)))
+    connect(point(center(children[0].node)), point(center(children.at(-1)!.node)))
+    for (const child of children) connect(point(center(child.node)), child.node)
   }
   place(tree, 0, 0)
   return { document: validateDiagram(doc), warnings: [] }

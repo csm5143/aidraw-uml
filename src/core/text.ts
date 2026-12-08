@@ -3,20 +3,32 @@ import type { DiagramNode } from './model'
 // Use the same line breaks on the canvas and in standalone SVG exports.
 export function wrapLabel(text: string, width: number, fontSize: number) {
   const lines: string[] = []
+  const charWidth = (char: string) => /[\u0000-\u00ff]/.test(char) ? fontSize * 0.58 : fontSize
   for (const paragraph of text.split('\n')) {
     let line = '',
       used = 0
-    for (const char of paragraph) {
-      const units = /[\u0000-\u00ff]/.test(char) ? fontSize * 0.58 : fontSize
-      if (used + units > width && line) {
-        lines.push(line)
-        line = ''
-        used = 0
-      }
-      line += char
-      used += units
+    const flush = () => {
+      lines.push(line.trimEnd())
+      line = ''
+      used = 0
     }
-    lines.push(line)
+    for (const token of paragraph.match(/[\p{Script=Latin}\p{Number}_]+(?:['’.-][\p{Script=Latin}\p{Number}_]+)*|./gu) ?? []) {
+      const units = Array.from(token).reduce((sum, char) => sum + charWidth(char), 0)
+      if (/^\s+$/u.test(token) && (!line || used + units > width)) continue
+      if (used + units > width && line) flush()
+      if (units <= width) {
+        line += token
+        used += units
+        continue
+      }
+      for (const char of token) {
+        const size = charWidth(char)
+        if (used + size > width && line) flush()
+        line += char
+        used += size
+      }
+    }
+    flush()
   }
   return lines
 }
@@ -72,7 +84,7 @@ export function fitDiamondLabel(node: DiagramNode) {
 }
 
 export function labelOverflows(node: DiagramNode) {
-  if (node.kind === 'functionModule')
+  if (node.kind === 'functionModule' && !node.functionTextHorizontal)
     return verticalLabelRows(node.label).length * node.style.fontSize * 1.4 > node.height - 12
   if (node.label && ['decision', 'merge', 'choice'].includes(node.kind))
     return diamondLines(node.label, node.width, node.style.fontSize).height > node.height

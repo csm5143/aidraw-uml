@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { EditorEngine } from '../core/editor'
 import { crossesNode } from '../core/checks'
+import { presetAnchor } from '../core/geometry'
 import { emptyDiagram, makeEdge, makeNode } from '../core/model'
+import { inspectAiRoutes, measureAiRoutes } from './ai-route-checks'
 import { compileActivity } from './activity-compile'
 import { activitySamples } from './activity-samples'
 import { ecommerceDfd } from './dfd-complex.fixture'
@@ -43,6 +45,33 @@ describe('whole-drawing route preview', () => {
     expect(semantics(preview)).toEqual(semantics(doc))
     expect(preview.nodes).toEqual(doc.nodes)
     expect(repairObstructedPreviewRoutes(preview)).toBe(preview)
+  })
+
+  it('untangles crossing entrances to a merge by changing a single flow', () => {
+    const doc = emptyDiagram('activity')
+    const upper = { ...makeNode('action', { x: 10, y: 20 }), width: 80, height: 40 }
+    const lower = { ...makeNode('action', { x: 10, y: 320 }), width: 80, height: 40 }
+    const merge = { ...makeNode('merge', { x: 240, y: 130 }), width: 30, height: 30 }
+    const end = { ...makeNode('activityFinal', { x: 240, y: 240 }), width: 30, height: 30 }
+    doc.nodes = [upper, lower, merge, end]
+    const arrival = { ...makeEdge(upper.id, merge.id, 'controlFlow'), routing: 'manual' as const,
+      sourceAnchor: presetAnchor('right'), targetAnchor: presetAnchor('left'),
+      vertices: [{ x: 220, y: 40 }, { x: 220, y: 145 }] }
+    const retry = { ...makeEdge(lower.id, merge.id, 'controlFlow'), routing: 'manual' as const,
+      sourceAnchor: presetAnchor('top'), targetAnchor: presetAnchor('top'),
+      vertices: [{ x: 50, y: 110 }, { x: 255, y: 110 }] }
+    const onward = { ...makeEdge(merge.id, end.id, 'controlFlow'),
+      sourceAnchor: presetAnchor('bottom'), targetAnchor: presetAnchor('top') }
+    doc.edges = [arrival, retry, onward]
+    expect(inspectAiRoutes(doc)).toEqual([expect.objectContaining({ kind: '连线交叉', ids: [retry.id, arrival.id] })])
+    const repaired = repairObstructedPreviewRoutes(doc)
+    expect(inspectAiRoutes(repaired)).toEqual([])
+    expect(measureAiRoutes(repaired)).toEqual({ crossings: 0, overlap: 0, closeParallel: 0 })
+    expect(repaired.nodes).toEqual(doc.nodes)
+    expect(semantics(repaired)).toEqual(semantics(doc))
+    expect(repaired.edges[2]).toEqual(onward)
+    expect(repaired.edges.filter((e,i) => JSON.stringify(e) !== JSON.stringify(doc.edges[i]))).toHaveLength(1)
+    expect(repairObstructedPreviewRoutes(repaired)).toBe(repaired)
   })
 
   it('previews without mutating the drawing and commits a single undoable edit', () => {

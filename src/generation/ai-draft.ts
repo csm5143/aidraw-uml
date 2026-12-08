@@ -1,5 +1,5 @@
 import { validateActivity } from './activity-spec'
-import { DraftValidationError } from './ai-diagnostic'
+import { diagnosticValue, DraftValidationError, own } from './ai-diagnostic'
 import { validateClassSpec } from './class-spec'
 import type { Candidate } from './compile'
 import { compileSequence } from './sequence-compile'
@@ -19,6 +19,8 @@ import {
   compileAiUseCases,
 } from './ai-draft-layout'
 import { stateSpecSchema, validateStateSpec } from './state-spec'
+import { compileFlowchart, validateFlowchart } from './flowchart'
+import { compileSchematic, validateSchematic } from './schematic'
 import { measureAiRoutes } from './ai-route-checks'
 import { validateComponentDraft } from './component-draft'
 import { validateDeploymentDraft } from './deployment-draft'
@@ -32,6 +34,7 @@ import { assertDfdDraft, compileDfd } from './dfd-draft'
 import { compileFunctionTree, validateFunctionTree } from './function-tree'
 import { compileArchitecture, validateArchitecture } from './architecture'
 import { repairObstructedPreviewRoutes } from './route-optimization'
+import { isThesisFigureWarning, reviewThesisFigure } from '../export/paper-export'
 
 export const AI_DIAGRAM_KINDS = [
   'usecase',
@@ -50,6 +53,8 @@ export const AI_DIAGRAM_KINDS = [
   'dfd',
   'functionTree',
   'architecture',
+  'schematic',
+  'flowchart',
 ] as const
 export type AiDiagramKind = (typeof AI_DIAGRAM_KINDS)[number]
 
@@ -70,23 +75,36 @@ const compilers = {
   dfd: compileDfd,
   functionTree: compileFunctionTree,
   architecture: compileArchitecture,
+  schematic: compileSchematic,
+  flowchart: compileFlowchart,
 }
 
-export function compileAiDraft(kind: AiDiagramKind, spec: unknown, options?: { repairLayout?: boolean }): Candidate {
+export function compileAiDraft(kind: AiDiagramKind, spec: unknown, options?: { repairLayout?: boolean; deferPaperReview?: boolean }): Candidate {
   const candidate = compilers[kind](kind === 'state' ? validateAiDraft('state', spec) : spec)
   const document = options?.repairLayout ? repairObstructedPreviewRoutes(candidate.document) : candidate.document
   const routes = measureAiRoutes(document)
   const warnings = [...candidate.warnings]
   if (routes.overlap > 0) warnings.push('部分连线共用一段路径，可在画布上调整折点。')
   if (routes.closeParallel >= 24) warnings.push('部分平行线间距较小，请核对对应分支。')
-  if (routes.crossings > 0) warnings.push(`有 ${routes.crossings} 处线间交叉，请核对分支去向。`)
+  if (routes.crossings > 0) {
+    const detail = kind === 'er' ? '请核对联系两端。' : '请核对分支去向。'
+    warnings.push(`有 ${routes.crossings} 处线间交叉，${detail}`)
+  }
   if (kind === 'class') {
     const associations = candidate.document.edges.filter((edge) => edge.kind === 'association')
     const pairs = associations.map(({ source, target }) => JSON.stringify([source, target].sort()))
     if (new Set(pairs).size !== pairs.length)
       warnings.push('有同一对类之间的多条关联，请核对是否表达不同业务。')
   }
-  return { ...candidate, document, warnings }
+  const prepared = { ...candidate, document, warnings }
+  return options?.deferPaperReview ? prepared : reviewAiDraftPaper(prepared, options?.repairLayout !== false)
+}
+
+export function reviewAiDraftPaper(candidate: Candidate, adjust = true): Candidate {
+  const { document, warning } = reviewThesisFigure(candidate.document, adjust)
+  const warnings = candidate.warnings.filter((item) => !isThesisFigureWarning(item))
+  if (warning) warnings.push(warning)
+  return { document, warnings }
 }
 
 function unique<T>(items: T[], signature: (item: T) => string) {
@@ -101,6 +119,10 @@ function unique<T>(items: T[], signature: (item: T) => string) {
 
 export function validateAiDraft(kind: AiDiagramKind, input: unknown) {
   switch (kind) {
+    case 'flowchart':
+      return validateFlowchart(input)
+    case 'schematic':
+      return validateSchematic(input)
     case 'functionTree':
       return validateFunctionTree(input)
     case 'architecture':
@@ -192,12 +214,20 @@ export function validateAiDraft(kind: AiDiagramKind, input: unknown) {
     case 'activity': {
       const result = validateActivity(input)
       if (!result.spec) {
-        throw Error(
-          result.problems
-            .slice(0, 3)
-            .map(({ field, message }) => `${field} ${message}`)
-            .join('；'),
-        )
+        throw new DraftValidationError(result.problems.map(({ field, message }) => {
+          const path = field.split('.').filter(Boolean).map((part) => /^\d+$/u.test(part) ? Number(part) : part)
+          const value = path.reduce<unknown>(own, input)
+          const role = path.at(-1) === 'roleId'
+          const longLabel = path.at(-1) === 'label' && message.startsWith('最多 ')
+          const target = path.at(-1) === 'next' || path.at(-1) === 'target'
+          return {
+            code: role ? 'activity.invalid-role' : target ? 'activity.invalid-target' : longLabel ? 'activity.label-length' : 'activity.validation',
+            path, message: `${field} ${message}`.slice(0, 240), actual: diagnosticValue(value),
+            ...(role && { expected: '该步骤负责人的 roles[].id', repair: 'set' as const }),
+            ...(longLabel && { expected: message, repair: 'set' as const }),
+            ...(target && { expected: '存在的 steps[].id 或 $end' }),
+          }
+        }))
       }
       return result.spec
     }

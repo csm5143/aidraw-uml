@@ -1,12 +1,13 @@
-import { clone, worldPosition, type Diagram, type DiagramNode, type Point } from '../core/model'
+import { clone, validateDiagram, worldPosition, type Diagram, type DiagramNode, type Point } from '../core/model'
 import { isContainer } from '../core/swimlanes'
 import { isDfdBubble } from '../core/dfd'
 import { edgeCaption, routeString } from '../core/uml'
-import { routePoints } from '../generation/ai-route-checks'
+import { nodeParts } from '../core/notation'
+import { inspectAiRoutes, routePoints } from '../generation/ai-route-checks'
 import { buildRouteOptimization, routeOptimizationUnavailable } from '../generation/route-optimization'
-import { renderSvg, type ExportBox, type ExportLayout, type ExportText } from './export'
+import { measureNodeText, renderSvg, type ExportBox, type ExportLayout, type ExportText } from './export'
 
-export type PaperSettings = { widthMm: number; minPt: number }
+export type PaperSettings = { widthMm: number; minPt: number; heightMm?: number }
 export type PaperIssue = {
   cell: string
   kind: '字号偏小' | '文字遮挡' | '箭头拥挤'
@@ -21,6 +22,37 @@ type RouteSegment = { cell: string; a: Point; b: Point }
 const toPt = (fontSize: number, width: number, settings: PaperSettings) =>
   (fontSize * settings.widthMm * 72) / (width * 25.4)
 const round = (value: number) => Math.round(value * 100) / 100
+
+export const thesisFigureFit = { widthMm: 150, heightMm: 225, minPt: 6 } as const
+
+const thesisWarningPrefix = '按 150 × 225 mm 论文版心等比缩放'
+export const isThesisFigureWarning = (warning: string) => warning.startsWith(thesisWarningPrefix)
+
+function paperSettings(width: number, height: number, settings: PaperSettings): PaperSettings {
+  if (settings.heightMm === undefined) return settings
+  return { ...settings, widthMm: Math.min(settings.widthMm, settings.heightMm * width / height) }
+}
+
+function minimumFont(layout: ExportLayout, width: number, settings: PaperSettings) {
+  return layout.texts.reduce((smallest, label) => Math.min(smallest, toPt(label.fontSize, width, settings)), Infinity)
+}
+
+function thesisWarning(smallest: number, crowding = 0) {
+  const small = smallest + 0.00001 < thesisFigureFit.minPt
+  if (!small && !crowding) return
+  const measured = smallest < 6 && round(smallest) === 6 ? '略低于 6 pt' :
+    '约 ' + round(smallest) + ' pt，低于 6 pt'
+  const font = small ? '最小字号' + measured : ''
+  const overlaps = crowding ? '有 ' + crowding + ' 处文字遮挡' : ''
+  return thesisWarningPrefix + '，' + [font, overlaps].filter(Boolean).join('，') +
+    '。' + (small ? '可精简版面或分图。' : '可调整标注位置。')
+}
+
+export function thesisFigureFontWarning(doc: Diagram) {
+  if (!doc.nodes.length && !doc.edges.length) return
+  const { width, height, layout } = renderSvg(doc, {}, { collectLayout: true, paperWidthMm: thesisFigureFit.widthMm })
+  return thesisWarning(minimumFont(layout!, width, paperSettings(width, height, thesisFigureFit)))
+}
 const between = (a: Point, b: Point): ExportBox => ({
   x: Math.min(a.x, b.x),
   y: Math.min(a.y, b.y),
@@ -153,10 +185,7 @@ export function inspectPaper(doc: Diagram, layout: ExportLayout, width: number, 
     return pt + 0.00001 < settings.minPt ? [{ ...label, kind: '字号偏小', pt: round(pt) }] : []
   })
   const crowding = distinct([...textIssues(layout, geometry), ...arrowIssues(doc, layout, geometry.segments)])
-  const smallest = layout.texts.reduce(
-    (value, text) => Math.min(value, toPt(text.fontSize, width, settings)),
-    Infinity,
-  )
+  const smallest = minimumFont(layout, width, settings)
   const smallestLink = layout.texts
     .filter((text) => !text.node)
     .reduce((value, text) => Math.min(value, toPt(text.fontSize, width, settings)), Infinity)
@@ -168,15 +197,84 @@ export function inspectPaper(doc: Diagram, layout: ExportLayout, width: number, 
   }
 }
 
+const overlapKey = ({ cell, related }: PaperIssue) => JSON.stringify([cell, related])
+const routeKey = ({ kind, ids }: ReturnType<typeof inspectAiRoutes>[number]) => JSON.stringify([kind, ids])
+
+function readableChenSizes(node: DiagramNode) {
+  const sizes = [0, 16, 32, 56, 80].flatMap((width) => [0, 16, 32, 48, 56].map((height) => ({
+    width: node.width + width, height: node.height + height,
+  })))
+  const fitting: DiagramNode[] = []
+  for (const { width, height } of sizes.sort((a, b) => a.width * a.height - b.width * b.height)) {
+    const resized = {
+      ...node, width, height,
+      x: node.x - (width - node.width) / 2, y: node.y - (height - node.height) / 2,
+    }
+    if (measureNodeText(resized, nodeParts(resized), resized.x, resized.y).every(({ box }) =>
+      textFits(resized, resized, box))) {
+      if (width === node.width && height === node.height) return [node]
+      fitting.push(resized)
+      if (fitting.length === 3) break
+    }
+  }
+  return node.kind === 'erRelationship'
+    ? [...fitting, ...fitting.flatMap((resized) => [
+      { ...resized, x: resized.x - 16 },
+      { ...resized, x: resized.x + 16 },
+      { ...resized, y: resized.y - 16 },
+      { ...resized, y: resized.y + 16 },
+    ])]
+    : fitting
+}
+
 export function improvePaper(doc: Diagram, paths: Record<string, string>, settings: PaperSettings) {
+  const { document, paths: adjustedPaths, adjusted } = adjustPaper(doc, paths, settings)
+  return { document, paths: adjustedPaths, adjusted }
+}
+
+type PaperDrawing = ReturnType<typeof renderSvg>
+
+export function reviewThesisFigure(doc: Diagram, adjust = true) {
+  if (!doc.nodes.length && !doc.edges.length) return { document: doc }
+  const drawing = renderSvg(doc, {}, { collectLayout: true, paperWidthMm: thesisFigureFit.widthMm })
+  const evaluate = (current: PaperDrawing) =>
+    minimumFont(current.layout!, current.width, paperSettings(current.width, current.height, thesisFigureFit))
+  const smallest = evaluate(drawing)
+  const { texts, routes } = drawing.layout!
+  // Detailed checks are quadratic. Large drawings still get the page-scale font check.
+  if (doc.nodes.length + doc.edges.length > 140 || texts.length * (doc.nodes.length + texts.length +
+    routes.reduce((sum, route) => sum + route.points.length, 0)) > 120000)
+    return { document: doc, warning: thesisWarning(smallest) }
+  const page = paperSettings(drawing.width, drawing.height, thesisFigureFit)
+  const report = inspectPaper(doc, drawing.layout!, drawing.width, page)
+  const crowding = report.crowding.filter(({ kind }) => kind === '文字遮挡').length
+  if (adjust && doc.diagramType !== 'sequence' && (report.small.length || crowding)) {
+    const result = adjustPaper(doc, {}, thesisFigureFit, { drawing, report })
+    if (result.adjusted) {
+      const document = validateDiagram(result.document)
+      const final = result.drawing
+      const blocked = distinct(textIssues(final.layout!, paperGeometry(document, final.layout!))).length
+      return { document, warning: thesisWarning(evaluate(final), blocked) }
+    }
+  }
+  return { document: doc, warning: thesisWarning(smallest, crowding) }
+}
+
+function adjustPaper(
+  doc: Diagram, paths: Record<string, string>, settings: PaperSettings,
+  generation?: { drawing: PaperDrawing; report: PaperReport },
+) {
   const candidate = clone(doc)
   const svgOptions = { collectLayout: true, paperWidthMm: settings.widthMm }
   const render = () => renderSvg(candidate, paths, svgOptions)
-  let current = render()
+  let current = generation?.drawing ?? render()
   const initialWidth = current.width
   const initialHeight = current.height
-  const initial = inspectPaper(candidate, current.layout!, current.width, settings)
-  const target = Math.min(48, Math.ceil(settings.minPt / toPt(1, current.width, settings)))
+  const fitted = paperSettings(initialWidth, initialHeight, settings)
+  const initial = generation?.report ?? inspectPaper(candidate, current.layout!, initialWidth, fitted)
+  const target = Math.min(48, Math.ceil(fitted.minPt / toPt(1, initialWidth, fitted)))
+  const routeIssues = generation && doc.diagramType === 'er'
+    ? new Set(inspectAiRoutes(doc).map(routeKey)) : undefined
   const unresolved = [...initial.crowding.filter((issue) => issue.kind === '文字遮挡'), ...initial.small]
   const edges = new Map(candidate.edges.map(({ id }, i) => [id, i]))
   const nodes = new Map(candidate.nodes.map(({ id }, i) => [id, i]))
@@ -189,11 +287,22 @@ export function improvePaper(doc: Diagram, paths: Record<string, string>, settin
     const original = labels.reduce((size, text) => Math.min(size, text.fontSize), Infinity)
     const previous = textIssues(current.layout!, paperGeometry(candidate, current.layout!), id)
     const previousKeys = new Set(previous.map(({ related }) => related))
-    const fits = (drawing: typeof current) =>
-      drawing.width <= initialWidth && drawing.height <= initialHeight + 48
+    const paperScale = (drawing: PaperDrawing) =>
+      toPt(1, drawing.width, paperSettings(drawing.width, drawing.height, settings))
+    const fits = (drawing: PaperDrawing) => generation
+      ? paperScale(drawing) >= paperScale(current) * 0.97 &&
+        minimumFont(drawing.layout!, drawing.width, paperSettings(drawing.width, drawing.height, settings)) + 0.00001 >=
+          minimumFont(current.layout!, current.width, paperSettings(current.width, current.height, settings))
+      : drawing.width <= initialWidth && drawing.height <= initialHeight + 48
+    const knownTextOverlap = generation ? new Set(
+      textIssues(current.layout!, paperGeometry(candidate, current.layout!)).map(overlapKey),
+    ) : undefined
     const obstructions = (drawing: typeof current) => {
       if (!fits(drawing)) return
-      const issues = textIssues(drawing.layout!, paperGeometry(candidate, drawing.layout!), id)
+      const geometry = paperGeometry(candidate, drawing.layout!)
+      const allIssues = textIssues(drawing.layout!, geometry, knownTextOverlap ? undefined : id)
+      if (knownTextOverlap && allIssues.some((issue) => !knownTextOverlap.has(overlapKey(issue)))) return
+      const issues = knownTextOverlap ? allIssues.filter(({ cell }) => cell === id) : allIssues
       if (issues.every(({ related }) => previousKeys.has(related)) && issues.length <= previous.length)
         return issues.length
     }
@@ -203,15 +312,25 @@ export function improvePaper(doc: Diagram, paths: Record<string, string>, settin
       const node = candidate.nodes[nodeIndex]
       const preferred = Math.min(48, node.style.fontSize + Math.max(0, target - original))
       for (const size of trialSizes(preferred, node.style.fontSize)) {
-        if (size <= node.style.fontSize) continue
-        candidate.nodes[nodeIndex] = { ...node, style: { ...node.style, fontSize: size } }
-        const drawing = render()
-        if (obstructions(drawing) === 0) {
-          current = drawing
-          adjusted.add(id)
-          break
+        const chen = routeIssues && node.kind.startsWith('er')
+        if (size <= node.style.fontSize && (!chen || !previousKeys.has(id))) continue
+        const styled = { ...node, style: { ...node.style, fontSize: size } }
+        const alternatives = chen ? readableChenSizes(styled) : [styled]
+        for (const next of alternatives) {
+          const grows = next.width !== node.width || next.height !== node.height
+          if (grows && (node.parentId || candidate.nodes.some((other) => other.id !== id &&
+            overlaps(padded(next, 4), other)))) continue
+          candidate.nodes[nodeIndex] = next
+          const drawing = render()
+          if (obstructions(drawing) === 0 && (!grows ||
+            inspectAiRoutes(candidate).every((issue) => routeIssues!.has(routeKey(issue))))) {
+            current = drawing
+            adjusted.add(id)
+            break
+          }
+          candidate.nodes[nodeIndex] = node
         }
-        candidate.nodes[nodeIndex] = node
+        if (adjusted.has(id)) break
       }
     } else if (edgeIndex !== undefined) {
       const edge = candidate.edges[edgeIndex]
@@ -260,7 +379,7 @@ export function improvePaper(doc: Diagram, paths: Record<string, string>, settin
   const cramped = new Set(
     initial.crowding.filter((issue) => issue.kind === '箭头拥挤').map(({ cell }) => cell),
   )
-  if (cramped.size && !routeOptimizationUnavailable(candidate)) {
+  if (!generation && cramped.size && !routeOptimizationUnavailable(candidate)) {
     const routed = buildRouteOptimization(candidate, cramped)
     if (routed.changedIds.length) {
       const alternatePaths = { ...paths }
@@ -287,9 +406,10 @@ export function improvePaper(doc: Diagram, paths: Record<string, string>, settin
           document: routed.document,
           paths: alternatePaths,
           adjusted: new Set([...adjusted, ...routed.changedIds]).size,
+          drawing: updated,
         }
       }
     }
   }
-  return { document: candidate, paths, adjusted: adjusted.size }
+  return { document: candidate, paths, adjusted: adjusted.size, drawing: current }
 }

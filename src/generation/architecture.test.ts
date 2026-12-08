@@ -3,6 +3,7 @@ import { generateWithAi } from '../../server/diagram-ai'
 import { crossesNode } from '../core/checks'
 import { fitsContainer } from '../core/containment'
 import { renderSvg } from '../export/export'
+import { thesisFigureFontWarning } from '../export/paper-export'
 import { decodeDocument } from '../core/migrations'
 import { compileAiDraft } from './ai-draft'
 import { wantsCollection } from './ai-collection'
@@ -54,6 +55,7 @@ it('compiles grouped layers, editable cards and separate vertical and side paths
     true,
   )
   expect(warnings).toEqual([])
+  expect(thesisFigureFontWarning(document)).toBeUndefined()
   expect(measureAiRoutes(document).crossings).toBe(0)
   const { svg, layout } = renderSvg(document, {}, { collectLayout: true })
   expect(layout?.texts.some(({ text }) => text === '校验身份')).toBe(true)
@@ -65,6 +67,19 @@ it('compiles grouped layers, editable cards and separate vertical and side paths
 it('rejects dangling and duplicate layer links', () => {
   expect(() => validateArchitecture({ ...fixture, links: [{ source: 'ui', target: 'other' }] })).toThrow()
   expect(() => validateArchitecture({ ...fixture, links: [fixture.links[0], fixture.links[0]] })).toThrow()
+})
+
+it('links a service card directly to its own database card', () => {
+  const layers = [
+    { id: 'svc', name: '业务服务', items: [{ id: 'order', name: '订单服务' }] },
+    { id: 'data', name: '存储', items: [{ id: 'orders', name: '订单数据库' }] },
+  ]
+  const spec = { ...fixture, layers, links: [], itemLinks: [{ source: 'order', target: 'orders' }] }
+  const { document } = compileAiDraft('architecture', spec)
+  const [service, database] = document.nodes.filter(({ kind }) => kind === 'architectureBox')
+  expect(document.edges).toHaveLength(1)
+  expect(document.edges[0]).toMatchObject({ source: service.id, target: database.id })
+  expect(() => validateArchitecture({ ...spec, itemLinks: [{ source: 'svc', target: 'orders' }] })).toThrow()
 })
 
 it('routes architecture generation, collection planning and UML components separately', async () => {

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { crossesNode } from '../core/checks'
-import { chenCardinalities, erColumnSchema, erMissingCardinalityWarning, erScopeSchema } from '../core/er'
+import { chenCardinalities, erColumnSchema, erMissingCardinalityWarning, erScopeSchema, inspectEr } from '../core/er'
 import { emptyDiagram, makeEdge, makeNode, newId, validateDiagram, type DiagramNode } from '../core/model'
 import { contentSize, erColumnText } from '../core/notation'
 import { routeOrthogonal } from '../core/orthogonal-layout'
@@ -15,7 +15,22 @@ const name = z
   .min(1)
   .max(80)
   .regex(/^[^\r\n]+$/u)
-const field = erColumnSchema.omit({ id: true })
+const keyMarker = (value: unknown) => {
+  const text = typeof value === 'string' ? value.normalize('NFKC').trim().toLowerCase() : ''
+  if (/^(?:pk|primary key|主键)$/u.test(text)) return 'pk'
+  if (/^(?:fk|foreign key|外键)$/u.test(text)) return 'fk'
+  if (/^(?:pk[/-]fk|fk[/-]pk)$/u.test(text)) return 'pk-fk'
+}
+const field = z.preprocess((value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+  const { dataType, key, ...rest } = value as Record<string, unknown>
+  const misplaced = keyMarker(dataType)
+  return {
+    ...rest,
+    ...(!misplaced && dataType !== undefined && { dataType }),
+    ...((key !== undefined || misplaced) && { key: keyMarker(key) ?? key ?? misplaced }),
+  }
+}, erColumnSchema.omit({ id: true }))
 const fields = z.array(field).max(40).default([])
 const participant = z
   .object({
@@ -27,6 +42,7 @@ const participant = z
       )
       .optional(),
     role: name.optional(),
+    cardinalityEvidence: z.string().trim().min(1).max(240).optional(),
   })
   .strict()
 export const ER_LIMITS = { entities: 28, relationships: 48, chenFields: 100 }
@@ -94,9 +110,12 @@ export function validateErDraft(input: unknown) {
     )
       throw Error(`「${relation.name}」的乌鸦脚基数请用范围或 *，Chen 画法才使用 M、N。`)
     const roles = new Set(
-      relation.participants.map(({ entity, role }) => JSON.stringify([entity, role ?? ''])),
+      relation.participants.map(({ entity, role }) => JSON.stringify([entity, normalize(role ?? '')])),
     )
-    if (roles.size !== relation.participants.length)
+    const unmarkedSelf = relation.participants.some((part, index, all) =>
+      !part.role && all.some((other, i) => i !== index && other.entity === part.entity),
+    )
+    if (roles.size !== relation.participants.length || unmarkedSelf)
       throw Error(`联系「${relation.name}」重复引用实体时，请给每个参与端不同的角色名。`)
     const key = JSON.stringify([relation.name, [...roles].sort()])
     if (relationships.has(key)) throw Error(`联系「${relation.name}」重复。`)
@@ -196,14 +215,20 @@ export function compileEr(input: unknown): Candidate {
     }
     const node = addNode('erRelationship', relation.name, 0, 0)
     attributes(node, relation.attributes)
-    for (const part of participants)
+    const many = participants.filter(({ cardinality }) => cardinality === '*')
+    for (const part of participants) {
+      const self = participants.filter(({ entity }) => entity === part.entity).length > 1
+      // Ordinary overview connectors have entity names on their rectangles already.
+      const multiplicity = part.cardinality === '*' ? (many.length === 2 && part === many[0] ? 'M' : 'N') : part.cardinality
       doc.edges.push({
         ...makeEdge(part.node.id, node.id, 'erParticipation'),
-        sourceMultiplicity: part.cardinality,
-        sourceRole: part.role,
+        sourceMultiplicity: multiplicity,
+        sourceRole: spec.scope === 'system' && !self ? undefined : part.role,
       })
+    }
   }
-  const warnings = spec.assumptions.map((item) => `待确认：${item}`)
+  const warnings = [...spec.assumptions.map((item) => `待确认：${item}`), ...inspectEr(doc)
+    .filter(({ code }) => code === 'er.isolated-entity').map(({ message }) => message)]
   if (spec.relationships.some((link) => link.participants.some((part) => !part.cardinality)))
     warnings.push(erMissingCardinalityWarning)
   if (!crow) {

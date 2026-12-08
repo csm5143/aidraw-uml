@@ -56,7 +56,8 @@ export function AiCollectionReview({
     if (ready > previousReady.current) revealChange(progress.current)
     previousReady.current = ready
   }, [ready])
-  const savable = batch.tasks.some((task) => task.candidate && !task.diagramId)
+  const savable = batch.tasks.some((task) => task.candidate && !task.preparingPreview && !task.diagramId)
+  const notes = batch.tasks.filter((task) => task.deliveryNote)
   const queued = batch.tasks.some(
     (task) => !task.candidate && !task.diagramId && !task.error && !awaitsCollectionReply(task),
   )
@@ -68,19 +69,9 @@ export function AiCollectionReview({
         </span>
         <strong title={batch.title}>{batch.title}</strong>
         <span ref={progress} className="ai-collection-progress" aria-live="polite">
-          已完成 {ready}/{batch.tasks.length}
+          {batch.tasks.some(task => task.preparingPreview) ? '已起稿' : '已完成'} {ready}/{batch.tasks.length}
         </span>
       </header>
-      {batch.delivery === 'pending' && (
-        <p className="ai-collection-delivery" role="status">
-          正在核对整套图
-        </p>
-      )}
-      {batch.delivery === 'unavailable' && (
-        <p className="ai-collection-delivery" role="status">
-          跨图核对未完成，可以继续预览或保存图纸。
-        </p>
-      )}
       <ul className="ai-collection-rows">
         {batch.tasks.map((task, index) => {
           const label = (
@@ -110,7 +101,7 @@ export function AiCollectionReview({
               ) : (
                 <div className="ai-collection-row" ref={index === focusedIndex ? focusedRow : undefined}>
                   {label}
-                  {task.candidate ? (
+                  {task.preparingPreview ? <span className="ai-collection-state">正在准备预览</span> : task.candidate ? (
                     <button
                       type="button"
                       className="button quiet"
@@ -144,10 +135,10 @@ export function AiCollectionReview({
                 </div>
               )}
               {(task.error || awaitsCollectionReply(task)) && <p>{task.error || task.needsInfo}</p>}
-              {!!task.candidate?.warnings.length && expanded === index && (
+              {!task.preparingPreview && !!task.candidate?.warnings.length && expanded === index && (
                 <p>{task.candidate.warnings.join(' ')}</p>
               )}
-              {expanded === index && task.candidate && (
+              {expanded === index && task.candidate && !task.preparingPreview && (
                 <GenerationPreview
                   candidate={task.candidate}
                   highlightIds={focus?.id === task.candidate.document.id ? focus.cells : undefined}
@@ -185,6 +176,13 @@ export function AiCollectionReview({
               </li>
             ))}
           </ul>
+        </details>
+      )}
+      {(notes.length > 0 || batch.delivery === 'unavailable') && (
+        <details className="ai-delivery-local">
+          <summary>检查记录</summary>
+          {batch.delivery === 'unavailable' && <p>整套图的后台核对未完成。</p>}
+          {notes.map((task) => <p key={task.title}>{task.title} · {task.deliveryNote}</p>)}
         </details>
       )}
       <div className="ai-collection-actions">

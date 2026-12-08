@@ -89,13 +89,15 @@ function textBounds(
   }
 }
 
-function collectNodeText(layout: ExportLayout, node: DiagramNode, parts: Part[], x: number, y: number) {
+export function measureNodeText(node: DiagramNode, parts: Part[], x: number, y: number) {
+  const texts: ExportText[] = []
   for (const { tag, attrs, text } of parts) {
     if (tag !== 'text' || !text?.trim() || attrs.opacity === 0) continue
     const fontSize = Number(attrs.fontSize ?? node.style.fontSize)
     const box = textBounds([text], x + Number(attrs.x), y + Number(attrs.y), fontSize, 0, String(attrs.textAnchor ?? 'start'))
-    layout.texts.push({ cell: node.id, text, fontSize, box, node: true })
+    texts.push({ cell: node.id, text, fontSize, box, node: true })
   }
+  return texts
 }
 
 type SvgOptions = { transparent?: boolean; paperWidthMm?: number; collectLayout?: boolean }
@@ -139,7 +141,7 @@ export function renderSvg(
       h = node.height
     if (!['actor', 'usecase', 'boundary'].includes(node.kind)) {
       const parts = nodeParts(node, doc.nodes.some((child) => child.parentId === node.id), partPorts.has(node.parentId ?? ''))
-      if (layout) collectNodeText(layout, node, parts, x, y)
+      if (layout) layout.texts.push(...measureNodeText(node, parts, x, y))
       const drawing = partsSvg(parts)
       const href = node.kind === 'hyperlink' && node.href ? webLink(node.href) : undefined
       const content = href ? `<a href="${escapeXml(href)}" target="_blank" rel="noopener noreferrer">${drawing}</a>` : drawing

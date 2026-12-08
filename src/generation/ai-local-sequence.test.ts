@@ -114,7 +114,7 @@ describe('local sequence edits', () => {
       call,
     )
     expect(result).toMatchObject({ action: 'question' })
-    expect(call).toHaveBeenCalledTimes(1)
+    expect(call).not.toHaveBeenCalled()
   })
 
   it('requires explicit cross-operand moves and checks matching conditions before appending', () => {

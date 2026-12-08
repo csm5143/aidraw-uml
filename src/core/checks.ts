@@ -14,6 +14,7 @@ import { hasAncestor, isNestedContainer } from './containment'
 import { edgeDiagramType } from './uml'
 import { inspectDfd, inspectDfdParent, isDfdBubble } from './dfd'
 import { inspectEr } from './er'
+import { inspectFlowchart } from './flowchart'
 import { dfdCaptionConflicts } from './orthogonal-layout'
 
 function hitsEllipse(
@@ -40,6 +41,7 @@ export function crossesNode(doc: Diagram, edge: DiagramEdge, actualRoute?: Point
       : pathPoints(doc, edge.source, edge.target, edge.sourceAnchor, edge.targetAnchor, edge.vertices))
   const type = edgeDiagramType(doc, edge)
   const nestedEdge =
+    doc.diagramType === 'schematic' ||
     type === 'component' ||
     type === 'deployment' ||
     type === 'package' ||
@@ -94,6 +96,7 @@ export function inspectDrawing(doc: Diagram, parent?: Diagram | null): Issue[] {
     ...inspectDiagram(doc).map((issue) => ({ ...issue, code: 'drawing.basic', ids: [issue.id] })),
     ...inspectUml(doc),
     ...inspectEr(doc),
+    ...(doc.diagramType === 'flowchart' ? inspectFlowchart(doc) : []),
     ...(parent && doc.dfdContext?.parentDiagramId === parent.id
       ? dfdIssues.filter(({ code }) => code !== 'dfd.unbalanced')
       : dfdIssues),

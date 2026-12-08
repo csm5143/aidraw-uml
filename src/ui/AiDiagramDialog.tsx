@@ -49,6 +49,7 @@ import {
   type CrossDiagramRow,
 } from '../generation/ai-cross-review'
 import { compileAiDraft } from '../generation/ai-draft'
+import { deliveryQuestion, deliveryReplyIntent, filledCandidate, finishBackgroundDelivery, prepareFirstDraft, releaseFirstPreview } from '../generation/ai-delivery'
 import { selectAiHistory } from '../generation/ai-chat-context'
 import { aiMemorySchema, explicitRuleText, filterRuleHistory, planMemoryBatch, remapMemoryScope, remapRuleScope, type AiMemoryEntry, type RuleRevision } from '../generation/ai-memory'
 import { aiFailureSchema, type AiFailure } from '../generation/ai-diagnostic'
@@ -70,10 +71,10 @@ import { readObjectClassReference } from '../generation/object-draft'
 import { readCommunicationSequenceReference } from '../generation/communication-draft'
 import { readCompositeComponentReference } from '../generation/composite-draft'
 import { readDfdContext, readDfdProcessContext, type DfdContext } from '../core/dfd'
-import { erMissingCardinalityWarning, inspectEr } from '../core/er'
 import { asksToSplitDrawing, describeSplit, splitErDrawing, type DiagramSplitPlan } from '../generation/diagram-split'
 import { confirmDfdFlowReview, type DfdFlowReview as ReviewDraft } from '../generation/dfd-review'
 import type { Candidate } from '../generation/compile'
+import { isThesisFigureWarning } from '../export/paper-export'
 import {
   applyLocalEdit,
   assertLocalEditBase,
@@ -102,6 +103,9 @@ import { revealChange, useViewChange } from './change-feedback'
 import { shouldSendChat, type SendShortcut } from '../persistence/preferences'
 import {
   awaitsCollectionReply,
+  collectionSupplement,
+  collectionCoverageIssues,
+  collectionDeliveryStatus,
   collectionReplyTarget,
   wantsCollection,
   withCollectionReply,
@@ -109,6 +113,7 @@ import {
   type AiCollectionTask,
 } from '../generation/ai-collection'
 import { AiCollectionReview } from './AiCollectionReview'
+import { savedDraftCheckWarnings } from '../generation/draft-checks'
 import { DfdFlowReview, DfdFlowReviewArchive } from './DfdFlowReview'
 import { DiagramCritique } from './DiagramCritique'
 import { DiagramSplit } from './DiagramSplit'
@@ -120,11 +125,11 @@ const floatingMinWidth = 340
 const floatingMinHeight = 380
 type FloatingBounds = { x: number; y: number; width: number; height: number }
 const automaticDeliveryPrompt =
-  '对照提供的原始材料核对整套图，只报告有实质影响的遗漏、冲突或不一致。修改建议必须在 evidence 中逐字引用一段材料，保留原有布局和无关业务。没有明确问题的图标记 keep。'
+  '对照原始材料核对整套图。已定位的实质遗漏或冲突，请在同一条 change 结果里给出可预览的 operations，并在 evidence 中逐字引用材料。仅在事实或目标不明确时标记 review，符合题面的图标记 keep。'
 type AutomaticDelivery = {
   chatId: string
   batch: AiCollectionBatch
-  message?: string
+  question?: string
   rows?: CrossDiagramRow[]
 }
 const noSnapshot = () => undefined
@@ -157,13 +162,16 @@ const requestBasis = (request: AiChatRequest) => {
   return JSON.stringify(context)
 }
 
-async function requestCollection(body: AiChatRequest, signal: AbortSignal) {
-  const response = await fetch(AI_DIAGRAM_PATH, {
+async function requestCollection(body: AiChatRequest, signal: AbortSignal, retryDrawing = false) {
+  const request = () => fetch(AI_DIAGRAM_PATH, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: chatRequestBody(body),
     signal,
   })
+  let response = await request()
+  if (retryDrawing && (response.status === 502 || response.status === 504) && !signal.aborted)
+    response = await request()
   const payload = await response.json().catch(() => undefined)
   if (!response.ok)
     throw Error(typeof payload?.error === 'string' ? payload.error : '无法连接 AIdraw 的 AI 接口。')
@@ -376,8 +384,17 @@ export function AiDiagramDialog({
   const deliveryProblems = useMemo(
     () =>
       (collectionBatch?.tasks ?? []).flatMap((task) => {
-        if (!task.candidate) return []
-        return inspectDelivery(task.candidate.document).map((problem) => ({
+        if (!task.candidate || task.preparingPreview) return []
+        return [
+          ...inspectDelivery(task.candidate.document),
+          ...savedDraftCheckWarnings(task.candidate.document,task.draftChecks ?? []).map(title => {
+            const labels = Array.from(title.matchAll(/「([^」]+)」/gu),m=>m[1])
+            const cells = task.candidate!.document.nodes.filter(n=>labels.some(label=>n.label.includes(label))).map(n=>n.id)
+            return {title,cells}
+          }),
+          ...inspectCourseworkCoverage(task.candidate.document, task.coverageRequirements ?? [])
+            .map(({ message, cells }) => ({ title: message, cells })),
+        ].map((problem) => ({
           ...problem,
           diagramId: task.candidate!.document.id,
           diagramTitle: task.title,
@@ -393,7 +410,23 @@ export function AiDiagramDialog({
     kind: currentDocument.diagramType,
   }
   const restoreConversation = (chat: AiConversation) => {
-    turnId.current = (chat.turns.at(-1)?.id ?? -1) + 1
+    // Older versions persisted automatic suggestions as actionable chat cards.
+    const automatic = chat.crossPreview?.automatic ? chat.crossPreview : undefined
+    const batch = chat.collectionBatch
+    const decisions = automatic && batch ? automatic.rows
+      .filter(row => !automatic.applied.includes(row.base.id) && batch.tasks.some(task =>
+        (task.diagramId ?? task.candidate?.document.id) === row.base.id))
+      .flatMap(row => deliveryQuestion(row) ?? []) : []
+    const restoredTurns = chat.turns.flatMap((turn, i) => {
+      if (turn.crossResult?.purpose !== 'delivery' || !turn.deliveryCollectionId ||
+          (turn.id !== automatic?.turnId && chat.turns[i - 1]?.role !== 'assistant')) return [turn]
+      if (turn.id !== automatic?.turnId || !decisions.length) return []
+      return [{ ...turn, crossResult: undefined, text: decisions[0].question }]
+    })
+    const lastId = chat.turns.at(-1)?.id ?? -1
+    chat = { ...chat, turns: restoredTurns, crossPreview: automatic ? undefined : chat.crossPreview,
+      collectionBatch: automatic && batch ? { ...batch, decisions } : batch }
+    turnId.current = lastId + 1
     lastReplyTurn.current = chat.turns.at(-1)?.id
     shownTurn.current = undefined
     followTranscript.current = true
@@ -695,6 +728,10 @@ export function AiDiagramDialog({
               facts: answer.facts,
               tasks: answer.tasks,
               turnId: responseId,
+              source: {
+                brief: [...new Set([description, brief].filter(Boolean))].join('\n\n').slice(0, AI_PROMPT_LIMIT),
+                attachments: attachmentList,
+              },
               ...(splitting && { paused: true }),
             }
           : undefined
@@ -752,6 +789,10 @@ export function AiDiagramDialog({
       for (const index of targets) {
         if (controller.signal.aborted) break
         const task: AiCollectionTask = batch.tasks[index]
+        const sourceFiles = batch.source?.attachments ?? chat.references
+        const supplements = task.supplement?.files ?? []
+        const referenceImages = sourceFiles.filter(({ type, name }) => type === 'image' &&
+          !supplements.some((file) => file.type === type && file.name === name))
         setRunningCollection(index)
         let result: AiCollectionTask = { ...task, error: undefined, needsInfo: undefined }
         try {
@@ -759,18 +800,22 @@ export function AiDiagramDialog({
             {
               mode: 'chat',
               collectionMode: task.kind,
+              ...(task.draftChecks?.length && { draftChecks: task.draftChecks }),
+              ...(task.kind === 'activity' && task.activityExits?.length && { activityExits: task.activityExits }),
               ...withRetiredRules,
               prompt: `画「${task.title}」。\n${task.requirements}`,
               coursework: {
-                brief: batch.facts || undefined,
+                brief: batch.source?.brief || batch.facts || undefined,
                 rules: [...effectiveRules, ...(batch.rules ?? [])].slice(-12),
                 drawings: [],
               },
               history: [],
-              attachments: task.supplement?.files ?? [],
+              collectionSources: sourceFiles.filter((file) => file.type === 'text'),
+              attachments: [...referenceImages, ...supplements].slice(-AI_ATTACHMENT_COUNT),
               collectionReplies: task.supplement?.replies,
             },
             controller.signal,
+            true,
           )
           if (answer.action === 'question') {
             const waiting = { ...result, needsInfo: answer.message }
@@ -779,10 +824,14 @@ export function AiDiagramDialog({
           } else if (answer.action !== 'generate' || answer.diagramType !== task.kind)
             throw Error('AI 没有返回这张图的草稿。')
           else {
-            const candidate = compileAiDraft(answer.diagramType, answer.spec, { repairLayout: true })
+            const candidate = prepareFirstDraft(compileAiDraft(answer.diagramType, answer.spec, { repairLayout: true, deferPaperReview: true }), answer.coverageRequirements, answer.draftChecks)
             candidate.document.title = task.title
             result = {
               ...result,
+              preparingPreview: true,
+              draftChecks: answer.draftChecks,
+              coverageWarnings: answer.coverageWarnings,
+              coverageRequirements: answer.coverageRequirements,
               candidate: {
                 ...candidate,
                 warnings: [...candidate.warnings, ...(answer.coverageWarnings ?? [])],
@@ -794,15 +843,16 @@ export function AiDiagramDialog({
         }
         if (controller.signal.aborted) break
         batch = { ...batch, tasks: batch.tasks.map((other, i) => (i === index ? result : other)) }
-        if (!batch.delivery && batch.tasks.length > 1 && batch.tasks.every((item) => item.candidate || item.diagramId))
-          batch = { ...batch, delivery: 'pending' }
+        if (!batch.delivery) batch = { ...batch, delivery: collectionDeliveryStatus(batch.tasks) }
+        if (batch.delivery !== 'pending' && index === targets.at(-1))
+          batch = { ...batch, tasks: batch.tasks.map(releaseFirstPreview) }
         const receipt =
           only !== undefined &&
           task.supplement &&
           (result.needsInfo
             ? `「${task.title}」还需要补充。 ${result.needsInfo}`
             : result.candidate
-              ? `「${task.title}」已生成，可在集合中预览。`
+              ? `「${task.title}」已完成起稿。`
               : '本次补充已保留，可以重试这张图。')
         updatedChat = {
           ...updatedChat,
@@ -849,7 +899,9 @@ export function AiDiagramDialog({
 
   function pauseCollection() {
     if (!collectionBatch || runningCollection === undefined) return
-    recordConversation({ ...conversation, collectionBatch: { ...collectionBatch, paused: true } })
+    recordConversation({ ...conversation, collectionBatch: { ...collectionBatch, paused: true,
+      tasks: collectionBatch.tasks.map(releaseFirstPreview),
+    } })
     pending.current?.abort()
   }
 
@@ -905,8 +957,8 @@ export function AiDiagramDialog({
     signal: AbortSignal,
     rule?: string,
   ) {
-    const original = turns.findLast((turn) => turn.role === 'user' && turn.id < batch.turnId)?.text
-    const context = [...new Set([original, brief, batch.facts].filter(Boolean))]
+    const original = batch.source?.brief ?? turns.findLast((turn) => turn.role === 'user' && turn.id < batch.turnId)?.text
+    const context = [...new Set([original, batch.source ? undefined : brief, batch.facts].filter(Boolean))]
       .join('\n\n')
       .slice(0, AI_PROMPT_LIMIT)
     const tasks = batch.tasks.filter(
@@ -915,7 +967,8 @@ export function AiDiagramDialog({
     const canvases = await Promise.all(
       tasks.map(async (task) =>
         localCanvasSchema.parse({
-          document: task.candidate?.document ?? (await readDiagram(task.diagramId!)),
+          document: task.candidate?.document ?? (engine?.getSnapshot().document.id === task.diagramId
+            ? engine!.getSnapshot().document : await readDiagram(task.diagramId!)),
           selected: [],
         }),
       ),
@@ -925,7 +978,7 @@ export function AiDiagramDialog({
       tasks.flatMap(({ supplement }, index) => {
         if (!supplement) return []
         const snippets = [
-          ...supplement.replies.toReversed().map(({ answer }) => answer),
+          ...supplement.replies.toReversed().map(({ question, answer }) => `${question}\n${answer}`),
           ...supplement.files
             .toReversed()
             .flatMap((file) => (file.type === 'text' ? [`${file.name}：${file.text}`] : [])),
@@ -961,7 +1014,7 @@ export function AiDiagramDialog({
       answer.action === 'crossReview' ? compileCrossDiagramReview(crossDiagram, answer, description) : []
     const evidenceSources = [
       original ?? '',
-      brief,
+      ...(batch.source ? [] : [brief]),
       ...effectiveRules,
       ...(batch.rules ?? []),
       ...files.flatMap((file) => (file.type === 'text' ? [file.text] : [])),
@@ -992,7 +1045,7 @@ export function AiDiagramDialog({
     setPrompt('')
     setError('')
     setRequesting(true)
-    const files = [...(rule ? [] : references), ...attachments].slice(-AI_ATTACHMENT_COUNT)
+    const files = [...(rule ? [] : batch.source?.attachments ?? references), ...attachments].slice(-AI_ATTACHMENT_COUNT)
     try {
       const { answer, rows, purpose } = await requestBatchReview(
         batch,
@@ -1012,7 +1065,7 @@ export function AiDiagramDialog({
         references: [...references, ...attachments].slice(-AI_ATTACHMENT_COUNT),
         collectionBatch:
           batch.delivery === 'pending' && rows.length === batch.tasks.length
-            ? { ...batch, delivery: 'checked' }
+            ? { ...batch, delivery: 'checked', tasks: batch.tasks.map(releaseFirstPreview) }
             : batch,
         crossPreview,
         turns: [
@@ -1052,13 +1105,10 @@ export function AiDiagramDialog({
 
   useEffect(() => {
     if (
-      !visible ||
       !writable ||
       historyLoading ||
       requesting ||
       saving ||
-      review ||
-      crossPending ||
       collectionBatch?.delivery !== 'pending' ||
       automaticDelivery.current ||
       deliveryResult
@@ -1069,18 +1119,22 @@ export function AiDiagramDialog({
     const controller = new AbortController()
     automaticDelivery.current = controller
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(16000)])
-    const files = references.slice(-AI_ATTACHMENT_COUNT)
-    void requestBatchReview(batch, automaticDeliveryPrompt, 'edit', files, signal)
+    const files = batch.source?.attachments ?? references.slice(-AI_ATTACHMENT_COUNT)
+    const suspects = batch.tasks.flatMap((task) => collectionCoverageIssues(task).slice(0, 3)
+      .map((issue) => `${task.title} · ${issue}`))
+    const description = suspects.length
+      ? automaticDeliveryPrompt + '\n先核实下列本机发现的线索，并从材料确认是否适用于这张图。\n' + suspects.join('\n')
+      : automaticDeliveryPrompt
+    void requestBatchReview(batch, description, 'edit', files, signal)
       .then(({ answer, rows, evidenceSources }) => {
         if (controller.signal.aborted) return
         if (answer.action !== 'crossReview' || rows.length !== batch.tasks.length) {
-          setDeliveryResult({ chatId, batch })
+          setDeliveryResult({ chatId, batch, question: answer.action === 'question' ? answer.message : undefined })
           return
         }
         setDeliveryResult({
           chatId,
           batch,
-          message: answer.message,
           rows: automaticDeliveryFindings(rows, evidenceSources),
         })
       })
@@ -1091,13 +1145,10 @@ export function AiDiagramDialog({
         if (automaticDelivery.current === controller) automaticDelivery.current = null
       })
   }, [
-    visible,
     writable,
     historyLoading,
     requesting,
     saving,
-    review,
-    crossPending,
     conversation.id,
     collectionBatch,
     deliveryResult,
@@ -1105,7 +1156,7 @@ export function AiDiagramDialog({
 
   useEffect(() => {
     if (!deliveryResult) return
-    const { chatId, batch, message } = deliveryResult
+    const { chatId, batch } = deliveryResult
     if (
       chatId !== conversation.id ||
       batch.id !== collectionBatch?.id ||
@@ -1120,9 +1171,7 @@ export function AiDiagramDialog({
       requesting ||
       saving ||
       pending.current ||
-      savePending.current ||
-      review ||
-      crossPending
+      savePending.current
     )
       return
     const rows = deliveryResult.rows?.filter(({ base }) => {
@@ -1133,25 +1182,13 @@ export function AiDiagramDialog({
           (task.candidate && task.candidate.document === original?.candidate?.document),
       )
     })
+    const published = finishBackgroundDelivery(collectionBatch, rows, deliveryResult.question)
     const next: AiConversation = {
       ...conversation,
-      collectionBatch: { ...collectionBatch, delivery: rows ? 'checked' : 'unavailable' },
+      collectionBatch: published,
     }
-    if (rows?.length && message) {
-      const id = turnId.current++
-      next.turns = [
-        ...turns,
-        {
-          id,
-          role: 'assistant',
-          text: describeCrossDiagramReview(message, rows),
-          crossResult: crossResultOf(message, rows, 'delivery'),
-          deliveryCollectionId: batch.id,
-        },
-      ]
-      if (rows.some(({ candidate }) => candidate))
-        next.crossPreview = { turnId: id, rows, applied: [], automatic: true }
-    }
+    if (published.decisions?.length)
+      next.turns = [...turns, { id: turnId.current++, role: 'assistant', text: published.decisions[0].question, deliveryCollectionId: batch.id }]
     setDeliveryResult(undefined)
     recordConversation(next)
   }, [
@@ -1162,14 +1199,12 @@ export function AiDiagramDialog({
     historyLoading,
     requesting,
     saving,
-    review,
-    crossPending,
   ])
 
   async function saveCollection() {
     if (!collectionBatch || crossPending || pending.current || savePending.current || !writable) return
     const ready = collectionBatch.tasks.flatMap((task) =>
-      task.candidate && !task.diagramId ? [task.candidate.document] : [],
+      task.candidate && !task.preparingPreview && !task.diagramId ? [task.candidate.document] : [],
     )
     if (!ready.length) return
     savePending.current = true
@@ -1210,6 +1245,89 @@ export function AiDiagramDialog({
     } finally {
       savePending.current = false
       setSaving(false)
+    }
+  }
+
+  async function answerDelivery(batch: AiCollectionBatch, reply: string) {
+    const [decision, ...remaining] = batch.decisions!
+    const intent = deliveryReplyIntent(reply)
+    const controller = new AbortController()
+    pending.current = controller
+    setRequesting(true)
+    setError('')
+    const user: AiTurn = { id: turnId.current++, role: 'user', text: reply, files: attachments.map(f => f.name) }
+    setPendingTurn(user)
+    let tasks = batch.tasks
+    let receipt = ''
+    let proposal = decision.proposal
+    try {
+      if (intent === 'skip') {
+        proposal = undefined
+        receipt = '好的，保留当前图纸。'
+      } else if (!proposal || intent !== 'accept') {
+        proposal = undefined
+        const focused = decision.diagramId ? tasks.filter(task =>
+          (task.diagramId ?? task.candidate?.document.id) === decision.diagramId) : tasks
+        if (!focused.length) throw Error('这张图纸已移出当前集合。')
+        if (decision.diagramId) {
+          const original = focused[0]
+          const supplemented = { ...original, supplement: collectionSupplement(original, decision.question, reply, attachments) }
+          tasks = tasks.map(task => task === original ? supplemented : task)
+        }
+        const instruction = `用户正在回答「${decision.question}」\n用户回复：${reply}\n只按这次明确的选择修改相关图纸，change 的 evidence 逐字引用用户本次答复。询问或解释不授权改图，答复仍有歧义时返回具体问题。`
+        const result = await requestBatchReview({ ...batch, tasks: focused }, instruction, 'edit',
+          [...(batch.source?.attachments ?? references), ...attachments].slice(-AI_ATTACHMENT_COUNT), controller.signal)
+        if (controller.signal.aborted) return
+        if (result.answer.action === 'question') {
+          remaining.unshift({ diagramId: decision.diagramId, question: result.answer.message })
+        } else {
+          const changes = result.rows.filter(row => row.candidate)
+          // A scoped answer can authorize its own edit. For a collection-wide
+          // clarification, show each changed drawing's proposal before applying it.
+          const edit = changes.length === 1 ? changes[0] : undefined
+          const authorization = edit?.evidence?.replace(/^[「“"]|[」”"]$/gu, '').trim()
+          if (decision.diagramId && edit?.candidate && authorization && reply.includes(authorization))
+            proposal = { base: edit.base, candidate: edit.candidate }
+          const followups = result.rows.filter(row => row.base.id !== proposal?.base.id)
+            .flatMap(row => deliveryQuestion(row) ?? [])
+          remaining.unshift(...followups)
+          const note = result.rows.find(row => row.status === 'review' && !deliveryQuestion(row))
+          if (note) receipt = note.reason
+          else if (!proposal && !followups.length) receipt = '已按你的答复核对，图纸无需调整。'
+        }
+      }
+      if (proposal) {
+        const { base, candidate } = proposal
+        const task = tasks.find(t => (t.diagramId ?? t.candidate?.document.id) === base.id)
+        if (!task) throw Error('这张图纸已移出当前集合。')
+        const target = task.diagramId ? (currentDocument?.id === base.id && engine ? engine : await openDiagram(base.id)) : undefined
+        target?.flushEdit()
+        const current = target?.getSnapshot().document ?? task.candidate?.document
+        if (!current || localEditBaseError(current, base)) {
+          remaining.unshift({ diagramId: base.id, question: `「${base.title}」已更新。对于原建议“${decision.question.slice(0, 180)}”，你希望最新版怎么改？` })
+          receipt = '已保留你最新的修改。'
+        } else {
+          if (target && applyLocalEdit(target, base, candidate))
+            onLocalEditApplied?.(base, target.getSnapshot().document)
+          tasks = tasks.map(t => t === task ? { ...t, deliveryNote: undefined,
+            ...(t.candidate && { candidate, deliveryUndo: { turnId: user.id, candidate: t.candidate } }) } : t)
+          receipt = `已更新「${base.title}」。`
+        }
+      }
+      const next = remaining[0]?.question
+      recordConversation({ ...conversation, collectionBatch: { ...batch, tasks, decisions: remaining },
+        turns: [...turns, user, { id: turnId.current++, role: 'assistant', text: [receipt, next].filter(Boolean).join('\n\n'),
+          deliveryCollectionId: batch.id }] })
+      setPrompt('')
+      setAttachments([])
+    } catch (error) {
+      if (!controller.signal.aborted) setError(collectionMessage(error))
+    } finally {
+      if (pending.current === controller) {
+        pending.current = null
+        setRequesting(false)
+        setPendingTurn(undefined)
+      }
     }
   }
 
@@ -1262,6 +1380,21 @@ export function AiDiagramDialog({
     }
     setFailedTurn(undefined)
     setAttachmentError('')
+    const decision = collectionBatch?.decisions?.[0]
+    const lastQuestion = decision ? turns.findLast(t => t.deliveryCollectionId === collectionBatch?.id && t.text.endsWith(decision.question)) : undefined
+    const namedDifferentDrawing = decision?.diagramId && collectionBatch?.tasks.some(task => {
+      if ((task.diagramId ?? task.candidate?.document.id) === decision.diagramId) return false
+      const number = task.title.match(/^图\s*\d+(?:[.．-]\d+)+/u)?.[0]
+      return description.includes(task.title) || (number && description.match(/图\s*\d+(?:[.．-]\d+)+/gu)?.includes(number))
+    })
+    if (decision && collectionBatch && lastQuestion && !turns.some(t => t.id > lastQuestion.id && t.role === 'user') &&
+        !namedDifferentDrawing && !chosen && !splitSource && !review && !crossPending && !supplying && !wantsCollection(description) &&
+        !crossDiagramIntent(description) &&
+        !/^(?:请|帮我)?(?:介绍|解释|新建|画一|另画|重新生成)|^(?:补充|新增)课设规则/u.test(description)) {
+      if (!writable) { setError('请在可保存的工作台窗口回复。'); return }
+      await answerDelivery(collectionBatch, description)
+      return
+    }
     const splitDocument = engine?.getSnapshot().document ?? currentDocument
     if (!splitSource && !attachments.length && splitDocument && asksToSplitDrawing(description, splitDocument.diagramType)) {
       const plan = describeSplit(splitDocument)
@@ -1725,7 +1858,7 @@ export function AiDiagramDialog({
       } else if (answer.action === 'edit') {
         if (!canvas || (!draftPreview && !snapshot)) throw Error('当前图纸无法应用这项修改。')
         if (draftPreview) {
-          const patch = buildLocalEdit(canvas.document, answer.operations)
+          const patch = buildLocalEdit(canvas.document, answer.operations, canvas.document, { prompt: description })
           nextReview = {
             ...draftPreview,
             turnId: responseId,
@@ -1740,7 +1873,7 @@ export function AiDiagramDialog({
           )
         } else {
           const base = pendingEdit?.base ?? snapshot!.document
-          const candidate = buildLocalEdit(canvas.document, answer.operations, base)
+          const candidate = buildLocalEdit(canvas.document, answer.operations, base, { prompt: description })
           nextReview = candidate.changes.length
             ? { turnId: responseId, mode: 'edit', candidate, base }
             : undefined
@@ -1754,7 +1887,8 @@ export function AiDiagramDialog({
         nextPreviewTurnId = nextReview?.turnId
       } else if (answer.action === 'generate') {
         if (review) throw Error('这轮没有返回局部修改，已保留原预览。请说明要调整的图形或连线。')
-        const candidate = compileAiDraft(answer.diagramType, answer.spec, { repairLayout: !imageRedraw })
+        const compiled = compileAiDraft(answer.diagramType, answer.spec, { repairLayout: !imageRedraw, deferPaperReview: !imageRedraw })
+        const candidate = imageRedraw ? compiled : prepareFirstDraft(compiled, answer.coverageRequirements, answer.draftChecks)
         if (!brief && (!files.length || description.length >= 40)) {
           const material = [...turns, sent]
             .filter(
@@ -1793,6 +1927,8 @@ export function AiDiagramDialog({
         }
         nextPreviewTurnId = responseId
         message = '已生成' + diagramDefinitions[answer.diagramType].name + '预览。'
+        const paperWarning = !imageRedraw && candidate.warnings.find(isThesisFigureWarning)
+        if (paperWarning) message += paperWarning
         if (answer.referenceWarnings?.length) message += `有 ${answer.referenceWarnings.length} 项需要对照原图核对。`
         const waiting = (answer.coverageWarnings?.length ?? 0) + inspectCourseworkCoverage(candidate.document, answer.coverageRequirements ?? []).length
         if (waiting) message += `有 ${waiting} 项题面要求待核对。`
@@ -1860,7 +1996,7 @@ export function AiDiagramDialog({
     if (!dfdReview || !writable || pending.current || savePending.current) return
     try {
       const candidate = confirm
-        ? compileAiDraft('dfd', confirmDfdFlowReview(dfdReview.draft), { repairLayout: true })
+          ? compileAiDraft('dfd', confirmDfdFlowReview(dfdReview.draft), { repairLayout: true })
         : undefined
       const id = turnId.current++
       const scopeId = candidate?.document.id
@@ -2205,11 +2341,9 @@ export function AiDiagramDialog({
     try {
       setError('')
       const patch = previewCourseworkFill(review.candidate.document, review.coverageRequirements, index)
-      const unresolvedCardinality = inspectEr(patch.document).some(({ code }) => code === 'er.unspecified-cardinality')
-      const warnings = review.candidate.warnings.filter((warning) => warning !== erMissingCardinalityWarning || unresolvedCardinality)
       const id = turnId.current++
       recordConversation({ ...conversation, previewTurnId: id, preview: {
-        ...review, turnId: id, candidate: { document: patch.document, warnings: [...new Set([...warnings, ...patch.warnings])] },
+        ...review, turnId: id, candidate: filledCandidate(review.candidate, patch),
         fillChanges: patch.changes,
       }, turns: [...turns, { id, role: 'assistant', scopeId: patch.document.id,
         text: localChangeSummary('已补齐这项题面要求，请核对预览。', patch) }] })

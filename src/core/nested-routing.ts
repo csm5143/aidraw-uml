@@ -10,9 +10,8 @@ export function rerouteMovedNestedLinks(before: Diagram, after: Diagram) {
   const edges = after.edges.filter(
     (e) =>
       !e.pendingRelation &&
-      ['package', 'deployment', 'component', 'object', 'composite', 'profile'].includes(
-        edgeDiagramType(after, e),
-      ),
+      ((after.diagramType === 'schematic' && e.kind === 'freeLine' && !!e.source && !!e.target) ||
+        ['package', 'deployment', 'component', 'object', 'composite', 'profile'].includes(edgeDiagramType(after, e))),
   )
   if (!edges.length || after.nodes.length > 80 || edges.length > 50) return
   const oldEdges = new Map(before.edges.map((e) => [e.id, e]))
@@ -84,7 +83,8 @@ export function rerouteMovedNestedLinks(before: Diagram, after: Diagram) {
       after.diagramType === 'package' ||
       after.diagramType === 'object' ||
       after.diagramType === 'composite' ||
-      after.diagramType === 'profile'
+      after.diagramType === 'profile' ||
+      after.diagramType === 'schematic'
         ? after.diagramType
         : ('deployment' as const),
     edges: edges.map(

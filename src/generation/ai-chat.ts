@@ -9,6 +9,8 @@ import { AI_PROMPT_LIMIT } from './ai-usecase'
 import { localCanvasSchema } from './ai-local-edit'
 import { aiMemoryBatchSchema, aiMemorySchema, ruleRevisionSchema } from './ai-memory'
 import { collectionPlanSchema, collectionRepliesSchema } from './ai-collection'
+import { activityExitsSchema } from './activity-exits'
+import { draftChecksSchema } from './draft-checks'
 import { erDiagramPattern } from '../core/er'
 import { dfdContextSchema, dfdDiagramPattern } from '../core/dfd'
 import { dfdFlowReviewSchema } from './dfd-review'
@@ -19,15 +21,15 @@ export const AI_IMAGE_BYTES = 4 * 1024 * 1024
 export const AI_ATTACHMENT_TEXT = 24000
 export const aiImageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const
 
+const aiTextAttachmentSchema = z.object({
+  type: z.literal('text'),
+  name: z.string().min(1).max(180),
+  text: z.string().min(1).max(AI_ATTACHMENT_TEXT),
+  truncated: z.boolean().optional(),
+}).strict()
+
 export const aiAttachmentSchema = z.discriminatedUnion('type', [
-  z
-    .object({
-      type: z.literal('text'),
-      name: z.string().min(1).max(180),
-      text: z.string().min(1).max(AI_ATTACHMENT_TEXT),
-      truncated: z.boolean().optional(),
-    })
-    .strict(),
+  aiTextAttachmentSchema,
   z
     .object({
       type: z.literal('image'),
@@ -109,6 +111,7 @@ export const crossDiagramAnswerSchema = z
             diagram: z.string().regex(/^d[1-8]$/u),
             status: z.enum(['change', 'keep', 'review']),
             reason: z.string().trim().min(1).max(350),
+            question: z.string().trim().min(1).max(200).optional(),
             evidence: z.string().trim().min(1).max(180).optional(),
             cells: z.array(z.string().min(1).max(100)).max(5).optional(),
             operations: z.unknown().optional(),
@@ -124,6 +127,8 @@ export type CrossDiagramAnswer = z.infer<typeof crossDiagramAnswerSchema>
 export const aiChatRequestSchema = z
   .object({
     mode: z.literal('chat'),
+    activityExits: activityExitsSchema.optional(),
+    draftChecks: draftChecksSchema.optional(),
     critique: z.enum(['drawing', 'selection']).optional(),
     coreScope: z.string().trim().min(1).max(180).optional(),
     retiredRules: z.array(ruleRevisionSchema).max(32).optional(),
@@ -136,6 +141,7 @@ export const aiChatRequestSchema = z
     }).strict().optional(),
     collectionMode: z.enum(['plan', ...AI_DIAGRAM_KINDS]).optional(),
     collectionReplies: collectionRepliesSchema.optional(),
+    collectionSources: z.array(aiTextAttachmentSchema).max(AI_ATTACHMENT_COUNT).optional(),
     prompt: z.string().trim().max(AI_PROMPT_LIMIT),
     history: z
       .array(
@@ -212,8 +218,8 @@ export const aiChatRequestSchema = z
       !collectionMode || (!crossDiagram && !current && !preview),
   )
   .refine(
-    ({ collectionMode, collectionReplies }) =>
-      !collectionReplies || (!!collectionMode && collectionMode !== 'plan'),
+    ({ collectionMode, collectionReplies, collectionSources }) =>
+      (!collectionReplies && !collectionSources) || (!!collectionMode && collectionMode !== 'plan'),
   )
   .refine(({ current }) => !current?.unpublished || (!!current.canvas && !!current.pending))
   .refine(({ critique, current, crossDiagram, collectionMode }) =>
@@ -241,6 +247,7 @@ const singleChatAnswerSchema = z.discriminatedUnion('action', [
       action: z.literal('generate'),
       diagramType: z.enum(AI_DIAGRAM_KINDS),
       spec: z.unknown(),
+      draftChecks: draftChecksSchema.optional(),
       referenceWarnings: coverageWarningsSchema.optional(),
       coverageWarnings: coverageWarningsSchema.optional(),
       coverageRequirements: courseworkRequirementsSchema.optional(),

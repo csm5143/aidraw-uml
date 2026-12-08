@@ -1,7 +1,7 @@
 {
   "name": "aidraw-studio",
-  "version": "0.25.0",
-  "description": "An AI diagram workbench for editable UML, E-R, and data flow diagrams with local MCP integration.",
+  "version": "0.26.0",
+  "description": "An AI diagram workbench for editable UML, E-R, data flow, schematic, and flowchart diagrams with local MCP integration.",
   "private": true,
   "workspaces": ["packages/mcp-server"],
   "type": "module",

@@ -371,5 +371,94 @@
         "label": "查询菜单"
       }
     ]
+  },
+  "schematic": {
+    "title": "网页访问示意图",
+    "layout": "chain",
+    "orientation": "leftRight",
+    "nodes": [
+      {
+        "id": "client",
+        "name": "管理后台",
+        "shape": "browserWindow"
+      },
+      {
+        "id": "server",
+        "name": "应用服务",
+        "shape": "server"
+      },
+      {
+        "id": "events",
+        "name": "异步任务",
+        "shape": "queue"
+      }
+    ],
+    "links": [
+      {
+        "source": "client",
+        "target": "server",
+        "label": "提交请求"
+      },
+      {
+        "source": "server",
+        "target": "events",
+        "label": "发布任务",
+        "pattern": "dashed"
+      }
+    ]
+  },
+  "flowchart": {
+    "title": "资料审核流程",
+    "nodes": [
+      {
+        "id": "start",
+        "kind": "flowStart",
+        "name": "开始"
+      },
+      {
+        "id": "received",
+        "kind": "flowData",
+        "name": "接收资料"
+      },
+      {
+        "id": "complete",
+        "kind": "flowDiamond",
+        "name": "资料齐全？"
+      },
+      {
+        "id": "supplement",
+        "kind": "rectangle",
+        "name": "补齐资料"
+      },
+      {
+        "id": "done",
+        "kind": "flowEnd",
+        "name": "审核通过"
+      }
+    ],
+    "links": [
+      {
+        "source": "start",
+        "target": "received"
+      },
+      {
+        "source": "received",
+        "target": "complete"
+      },
+      {
+        "source": "complete",
+        "target": "done",
+        "label": "是"
+      },
+      {
+        "source": "complete",
+        "target": "supplement",
+        "label": "否"
+      },
+      {
+        "source": "supplement",
+        "target": "received"
+      }
+    ]
   }
 }

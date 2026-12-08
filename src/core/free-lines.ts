@@ -5,6 +5,16 @@ export type FreeLineStyle = NonNullable<DiagramEdge['lineStyle']>
 export type FreeLinePreset = { name: string; routing: DiagramEdge['routing']; style: FreeLineStyle }
 export type PaletteLine = FreeLinePreset | UmlRelationKind | 'erAuto'
 
+export type LineDirection = 'forward' | 'both' | 'none'
+
+export function directedLineStyle(direction: LineDirection, pattern: FreeLineStyle['pattern'] = 'solid'): FreeLineStyle {
+  return {
+    pattern,
+    start: direction === 'both' ? 'open' : 'none',
+    end: direction === 'none' ? 'none' : 'open',
+  }
+}
+
 const solid: FreeLineStyle = { pattern: 'solid', start: 'none', end: 'none' }
 export const freeLinePresets: FreeLinePreset[] = [
   { name: '直线', routing: 'straight', style: solid },

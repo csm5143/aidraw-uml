@@ -10,7 +10,9 @@ import {
   buildLocalEdit,
   describeLocalCanvas,
   resolveComponentInterfaceReconnect,
+  resolveChenAttributeRemoval,
 } from './ai-local-edit'
+import { reconcileCourseworkRequirements } from './coursework-coverage'
 import { activitySamples } from './activity-samples'
 import { classSample } from './class-sample'
 import { sequenceSample } from './sequence-sample'
@@ -18,10 +20,247 @@ import { stateSample } from './state-sample'
 import { generateWithAi } from '../../server/diagram-ai'
 import { inspectAiRoutes, measureAiRoutes, routeEntersEndpoint, routePoints } from './ai-route-checks'
 import { crossesNode } from '../core/checks'
+import { renderSvg } from '../export/export'
+import { routeLabelConflicts } from './ai-local-routing'
 import { END } from './activity-spec'
 import { relationVisual } from '../core/uml'
 import { labelOverflows, fitDiamondLabel } from '../core/text'
 import { activityLaneHeaders, activityRouteHitsHeader } from './activity-layout'
+
+describe('precise local Chen editing', () => {
+  function warehouse() {
+    const doc = emptyDiagram('er')
+    doc.nodes = [
+      { ...makeNode('erEntity', { x: 80, y: 180 }), id: 'intake', label: '入库单' },
+      { ...makeNode('erRelationship', { x: 330, y: 173 }), id: 'batch', label: '分批入库' },
+      { ...makeNode('erEntity', { x: 650, y: 180 }), id: 'purchase', label: '采购单' },
+      { ...makeNode('erRelationship', { x: 330, y: 340 }), id: 'move', label: '入库流转' },
+      { ...makeNode('erEntity', { x: 650, y: 347 }), id: 'movement', label: '货品流转记录' },
+    ]
+    doc.edges = [
+      { ...makeEdge('batch', 'intake', 'erParticipation'), id: 'many' },
+      { ...makeEdge('purchase', 'batch', 'erParticipation'), id: 'one', sourceMultiplicity: '1' },
+      { ...makeEdge('intake', 'move', 'erParticipation'), id: 'movement-route' },
+      { ...makeEdge('movement', 'move', 'erParticipation'), id: 'movement-record' },
+    ]
+    return doc
+  }
+
+  async function chat(document: ReturnType<typeof warehouse>, prompt: string, selected: string[]) {
+    const provider = vi.fn<typeof fetch>()
+    const result = await generateWithAi({
+      mode: 'chat', prompt, attachments: [], history: [],
+      current: { kind: 'er', title: document.title, canvas: { document, selected } },
+    }, {}, new AbortController().signal, provider)
+    expect(provider).not.toHaveBeenCalled()
+    return result
+  }
+
+  function applyAndUndo(base: ReturnType<typeof warehouse>, operations: unknown, ids: string[]) {
+    const engine = new EditorEngine(base)
+    const prior = engine.getSnapshot().document
+    engine.commit('手动移动图形', (doc) => { doc.nodes.find(({ id }) => id === 'movement')!.x += 12 })
+    const before = engine.getSnapshot().document
+    const preview = buildLocalEdit(before, operations)
+    expect(preview.changes.map(({ id }) => id)).toEqual(ids)
+    expect(preview.document.nodes.map(({ id, x, y }) => [id, x, y])).toEqual(
+      before.nodes.map(({ id, x, y }) => [id, x, y]),
+    )
+    expect(applyLocalEdit(engine, before, preview)).toBe(true)
+    engine.undo()
+    expect(engine.getSnapshot().document.nodes).toEqual(before.nodes)
+    expect(engine.getSnapshot().document.edges).toEqual(before.edges)
+    expect(engine.getSnapshot().canUndo).toBe(true)
+    engine.undo()
+    expect(engine.getSnapshot().document.nodes).toEqual(prior.nodes)
+    return preview.document
+  }
+
+  it('fills only the missing entity end and respects reversed storage direction', async () => {
+    const base = warehouse()
+    const result = await chat(base, '给这条联系补上文档明确写出的 1:N 基数。', ['many'])
+    expect(result).toMatchObject({ action: 'edit', operations: [
+      { type: 'editRelation', id: 'many', fields: { targetMultiplicity: 'N' } },
+    ] })
+    if (!('operations' in result)) throw Error('Expected a cardinality edit')
+    const document = applyAndUndo(base, result.operations, ['many'])
+    expect(document.edges[0]).toMatchObject({ source: 'batch', target: 'intake', targetMultiplicity: 'N' })
+    expect(document.edges.slice(1)).toEqual(base.edges.slice(1))
+    expect(await chat(document, '给这条联系补上文档明确写出的 1:N 基数。', ['many'])).toMatchObject({ action: 'reply' })
+  })
+
+  it('asks for the sides of an ambiguous ratio and accepts the explicitly named order', async () => {
+    const base = warehouse()
+    delete base.edges[1].sourceMultiplicity
+    expect(await chat(base, '给这条联系补上 1:N 基数。', ['batch'])).toMatchObject({
+      action: 'question', message: expect.stringMatching(/入库单.*采购单/u),
+    })
+    const result = await chat(base, '把「采购单」与「入库单」之间的联系基数改为１：ｎ。', [])
+    expect(result).toMatchObject({ action: 'edit' })
+    if (!('operations' in result)) throw Error('Expected an ordered cardinality edit')
+    const document = applyAndUndo(base, result.operations, ['many', 'one'])
+    expect(document.edges[0].targetMultiplicity).toBe('N')
+    expect(document.edges[1].sourceMultiplicity).toBe('1')
+  })
+
+  it('renames one selected entity using the connection-preserving wording', async () => {
+    const base = warehouse()
+    const result = await chat(base, '把这个实体改名为「采购订单」，并沿用它现有的连接。', ['purchase'])
+    expect(result).toMatchObject({ action: 'edit' })
+    if (!('operations' in result)) throw Error('Expected an entity rename')
+    const document = applyAndUndo(base, result.operations, ['purchase'])
+    expect(document.nodes.find(({ id }) => id === 'purchase')?.label).toBe('采购订单')
+    expect(document.edges).toEqual(base.edges)
+  })
+
+  it('separates a line from a cardinality while keeping the other connector intact', async () => {
+    const base = warehouse()
+    const route = base.edges.find(({ id }) => id === 'movement-route')!
+    Object.assign(base.edges[0], { source: 'intake', target: 'batch', sourceMultiplicity: 'N' })
+    const layout = (drawing: typeof base) => renderSvg(drawing, {}, { collectLayout: true }).layout!
+    const cardinality = layout(base).texts.find(({ cell }) => cell === 'many')!
+    const x = cardinality.box.x + cardinality.box.width / 2
+    const y = cardinality.box.y + cardinality.box.height / 2
+    route.routing = 'manual'
+    route.vertices = [{ x, y }, { x, y: 305 }]
+    expect(inspectAiRoutes(base)).toEqual([])
+    expect([...routeLabelConflicts(layout(base), route.id)].map((key) => JSON.parse(key))).toEqual([
+      [route.id, 'many', 'N'],
+    ])
+    const result = await chat(base, '把这条线移开一点，避免压到文字。', [route.id])
+    expect(result).toMatchObject({ action: 'edit' })
+    if (!('operations' in result)) throw Error('Expected a path edit')
+    const document = applyAndUndo(base, result.operations, [route.id])
+    expect(routeLabelConflicts(layout(document), route.id).size).toBe(0)
+    expect(inspectAiRoutes(document)).toEqual([])
+    expect(document.edges.filter(({ id }) => id !== route.id)).toEqual(base.edges.filter(({ id }) => id !== route.id))
+  })
+})
+
+it('removes every Chen attribute and relayouts the same entities and relations in one undo', async () => {
+  const attrs = (owner: string) => Array.from({ length: 5 }, (_, i) => ({ name: owner + '字段' + (i + 1) }))
+  const base = compileAiDraft('er', {
+    scope: 'system', notation: 'chen', title: '教学 E-R 总图',
+    entities: [
+      { id: 'student', name: '学生', attributes: attrs('学生') },
+      { id: 'course', name: '课程', attributes: attrs('课程') },
+      { id: 'teacher', name: '教师', attributes: attrs('教师') },
+    ],
+    relationships: [
+      { name: '选修', attributes: [{ name: '成绩' }, { name: '选修日期' }], participants: [
+        { entity: 'student', cardinality: 'M' }, { entity: 'course', cardinality: 'N' },
+      ] },
+      { name: '讲授', participants: [{ entity: 'teacher', cardinality: '1' }, { entity: 'course', cardinality: 'N' }] },
+    ],
+  }).document
+  const line = base.edges.find(({ kind }) => kind === 'erParticipation')!
+  ;[line.target, line.source] = [line.source, line.target]
+  ;[line.targetMultiplicity, line.sourceMultiplicity] = [line.sourceMultiplicity, line.targetMultiplicity]
+  const original = structuredClone(base)
+  const call = vi.fn<typeof fetch>()
+  const prompt = '请把这张E-R总图的属性全部删除，然后重新排好布局。'
+  const answer = await generateWithAi({
+    mode: 'chat', prompt, history: [], attachments: [{ type: 'text', name: '题面', text: '原始教学需求' }],
+    newAttachmentCount: 0,
+    current: { kind: 'er', title: base.title, canvas: { document: base, selected: [] }, unpublished: true, pending: true },
+  }, {}, new AbortController().signal, call)
+  expect(answer).toMatchObject({ action: 'edit', operations: [{ type: 'removeChenAttributes', reflow: true }] })
+  expect(call).not.toHaveBeenCalled()
+  if (!('operations' in answer)) throw Error('Expected a local edit')
+  const preview = buildLocalEdit(base, answer.operations)
+  const retained = base.nodes.filter(({ kind }) => kind !== 'erAttribute')
+  expect(base).toEqual(original)
+  expect(preview.document.nodes.map(({ id, label }) => [id, label])).toEqual(retained.map(({ id, label }) => [id, label]))
+  expect(preview.document.nodes.map(({ x, y }) => [x, y])).not.toEqual(retained.map(({ x, y }) => [x, y]))
+  const links = (doc: typeof base) => doc.edges.filter(({ kind }) => kind === 'erParticipation')
+    .map(({ id, source, target, sourceMultiplicity, targetMultiplicity }) => [id, source, target, sourceMultiplicity, targetMultiplicity])
+  expect(links(preview.document)).toEqual(links(base))
+  expect(preview.document.edges).toHaveLength(4)
+  expect(reconcileCourseworkRequirements([
+    { kind: 'attribute', owner: '选修', ownerKind: 'relationship', name: '成绩' },
+    { kind: 'cardinality', relationship: '选修', entity: '学生', value: 'M' },
+  ], [], prompt, base, preview.document)).toEqual([
+    { kind: 'cardinality', relationship: '选修', entity: '学生', value: 'M' },
+  ])
+  const engine = new EditorEngine(base)
+  expect(applyLocalEdit(engine, engine.getSnapshot().document, preview)).toBe(true)
+  expect(engine.getSnapshot().document.nodes).toHaveLength(5)
+  engine.undo()
+  expect(engine.getSnapshot().document.nodes).toEqual(original.nodes)
+  expect(engine.getSnapshot().document.edges).toEqual(original.edges)
+  expect(resolveChenAttributeRemoval('只删除学生的属性，重新排版', { document: base, selected: [] })).toBeUndefined()
+  expect(resolveChenAttributeRemoval('不要删除属性，只重新排版', { document: base, selected: [] })).toBeUndefined()
+  expect(resolveChenAttributeRemoval('属性都去掉，图重新排一下', { document: base, selected: [] })).toMatchObject({ action: 'edit' })
+  expect(resolveChenAttributeRemoval('删除属性，保持原布局', { document: base, selected: [] })).toMatchObject({
+    action: 'edit', operations: [{ type: 'removeChenAttributes', reflow: false }],
+  })
+})
+
+it('locates a repeated edge label from selection, preserving the other edge and every node', async () => {
+  const base = emptyDiagram('usecase')
+  base.nodes = [
+    { ...makeNode('actor', { x: 0, y: 0 }), label: '读者' },
+    { ...makeNode('usecase', { x: 200, y: 0 }), label: '申请' },
+    { ...makeNode('usecase', { x: 200, y: 120 }), label: '归还' },
+  ]
+  const [actor, loan, refund] = base.nodes
+  base.edges = [
+    { ...makeEdge(actor.id, loan.id, 'association'), label: '办理' },
+    { ...makeEdge(actor.id, refund.id, 'association'), label: '办理' },
+  ]
+  const call = vi.fn<typeof fetch>()
+  const request = {
+    mode: 'chat', prompt: '把用例图中的「办理」的标签改成「受理」', history: [], attachments: [],
+    current: { kind: base.diagramType, title: base.title, canvas: { document: base, selected: [] as string[] } },
+  }
+  const run = () => generateWithAi(request, {}, new AbortController().signal, call)
+  await expect(run()).resolves.toMatchObject({ action: 'question', message: expect.stringContaining('有多个图元') })
+  request.current.canvas.selected = [base.edges[1].id]
+  const result = await run()
+  expect(result).toMatchObject({ action: 'edit' })
+  if (!('operations' in result)) throw Error('Expected a local edit')
+  const after = buildLocalEdit(base, result.operations as Parameters<typeof buildLocalEdit>[1]).document
+  expect(after.nodes).toEqual(base.nodes)
+  expect(after.edges).toEqual([base.edges[0], { ...base.edges[1], label: '受理' }])
+  expect(call).not.toHaveBeenCalled()
+})
+
+it('keeps explicitly named edges and their endpoints in a partial canvas', () => {
+  const document = emptyDiagram('free')
+  document.nodes = Array.from({ length: 94 }, (_, index) => ({
+    ...makeNode('rectangle', { x: index * 200, y: 0 }), label: `图形${index}`,
+  }))
+  document.edges = document.nodes.slice(1).map((node, index) => ({
+    ...makeEdge(document.nodes[index].id, node.id), label: `路线${index}`,
+  }))
+  const target = document.edges.at(-1)!
+  const context = describeLocalCanvas({ document, selected: [] }, false, `调整「${target.label}」的终点`)
+  expect(context.partial).toBe(true)
+  expect(context.edges[0].id).toBe(target.id)
+  expect(context.nodes.slice(0, 2).map(({ id }) => id)).toEqual([target.source, target.target])
+  expect(context.nodes[0]).not.toHaveProperty('x')
+})
+
+it('repairs an off-selection edit while keeping the valid operation', async () => {
+  const document = compileAiDraft('class', classSample).document
+  const [selected, unrelated] = document.nodes
+  const patch = { type: 'rename', id: selected.id, name: '新名称' }
+  const edits = [[patch, { type: 'removeNode', id: unrelated.id }], [patch]]
+  const call = vi.fn<typeof fetch>(async () => Response.json({ choices: [{
+    message: { content: JSON.stringify({ action: 'edit', operations: edits.shift() }) },
+  }] }))
+  const result = await generateWithAi({
+    mode: 'chat', prompt: '只修改选中的类，把名称换成「新名称」', history: [], attachments: [],
+    current: { kind: document.diagramType, title: document.title, canvas: { document, selected: [selected.id] } },
+  }, { baseUrl: 'https://model.example', apiKey: 'fixture', model: 'fixture' }, new AbortController().signal, call)
+  expect(result).toMatchObject({ action: 'edit', operations: [patch] })
+  expect(call).toHaveBeenCalledTimes(2)
+  const { messages } = JSON.parse(String(call.mock.calls[1][1]?.body))
+  expect(messages[0].content).toMatch(/JSON/iu)
+  expect(messages[0].content).not.toContain('对应 spec：')
+  expect(messages.at(-1).content).toContain('只修正未通过校验的局部操作')
+  expect(messages.at(-2)).toMatchObject({ role: 'assistant', content: expect.stringContaining(unrelated.id) })
+})
 
 function menuLaneDiagram() {
   return compileAiDraft('activity', {

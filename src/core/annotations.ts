@@ -25,7 +25,7 @@ export function edgeAnnotations(
 ) {
   const caption = communicationCaption(edge, vector) || edgeCaption(edge)
   const size = edge.appearance?.fontSize ?? 12
-  const endGap = paperClearance ? Math.max(16, size * 0.62 + 3) : 16
+  const endGap = paperClearance || edge.kind === 'erParticipation' ? Math.max(16, size * 0.62 + 3) : 16
   const width = edge.labelWrapWidth ?? 260
   let offset = edge.labelPosition.offset
   if (edge.messages?.length && edge.labelPosition.distance === 0.5 && offset === -12) {

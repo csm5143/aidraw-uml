@@ -72,6 +72,13 @@ Open **设置 → 模型** (Settings → Model), select a provider, enter your A
 
 To reconnect a line, select it on the canvas and describe the new source or target. To draft a set from the same material, start with `请生成一整套 UML 图` (generate a complete UML diagram set), then list the required diagram types and what each should cover. Review the previews and save them as a group.
 
+### v0.26.0
+
+- **General schematics and flowcharts bring the total to 18 diagram types.** Draw hierarchies, module and file relationships, mind maps, approval branches, retry loops, and early exits. Both types support manual drawing, AI generation, and creation over local MCP.
+- **Expanded shape libraries.** New shapes include document stacks, servers, browser windows, and message queues. The flowchart library provides dedicated symbols and directional connectors.
+- **Generation and review.** Check explicit relationships, cardinalities, and required branches against the brief, review a set of diagrams, and preview targeted edits while keeping unrelated elements in place.
+- **Paper layouts.** Improved attribute display and routing for E-R overviews. Remove all attributes and reflow the remaining graph. Generation previews check text size and overlap at the paper's target dimensions.
+
 ### v0.25.0
 
 - **Local MCP.** AI clients can create, read, and edit drawings in the workbench. Find the setup guide on the About page. Edits check the current diagram revision and can be undone in one step.
@@ -116,7 +123,8 @@ Local diagnostics record the diagram type, attempt outcomes, error codes, elapse
 - **Behavioral** — Use case, activity, and state machine
 - **Interaction** — Sequence and communication
 - **Data modeling and analysis** — Chen and crow's-foot E-R diagrams, and layered data flow diagrams (DFDs)
-- **System design** — function structure diagrams and layered system architecture diagrams
+- **Flowcharts** — Business and program steps, decisions, loops, early exits, and common flowchart symbols
+- **System design** — Function structure diagrams, layered system architecture diagrams, and general schematics
 
 All listed diagram types can be drawn by hand or drafted with AI. AIdraw is a preview release focused on common coursework workflows.
 

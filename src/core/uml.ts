@@ -1,5 +1,6 @@
-import { commonShapeKinds, isCommonAnnotation, isCommonShape, isGroupingFrame } from './common-shapes'
+import { schematicShapeKinds, commonShapeKinds, isCommonAnnotation, isCommonShape, isGroupingFrame } from './common-shapes'
 import { messageRange, activationRange, dividerRange } from './constraints'
+import { flowchartShapeKinds, canConnectFlowchart } from './flowchart'
 import { contentSize } from './notation'
 import { deploymentKinds, isDeploymentKind, isDeploymentTarget } from './deployment'
 import { packageRelations, validatePackageMerges } from './package-notation'
@@ -50,6 +51,7 @@ const umlDefinitions: Record<UmlDiagramType, { name: string; nodes: NodeKind[]; 
       ],
       relations: ['controlFlow', 'objectFlow'],
     },
+    flowchart: { name: '普通流程图', nodes: [...flowchartShapeKinds], relations: ['flowArrow'] },
     state: {
       name: '状态图',
       nodes: ['state', 'stateInitial', 'stateFinal', 'choice'],
@@ -69,6 +71,7 @@ const umlDefinitions: Record<UmlDiagramType, { name: string; nodes: NodeKind[]; 
     dfd: { name: '数据流图', nodes: [...dfdKinds], relations: ['dfdFlow'] },
     functionTree: { name: '功能结构图', nodes: ['functionRoot', 'functionModule'], relations: ['freeLine'] },
     architecture: { name: '系统架构图', nodes: ['architectureLayer', 'architectureBox'], relations: ['freeLine'] },
+    schematic: { name: '通用示意图', nodes: [...schematicShapeKinds, 'titledFrame', 'groupFrame'], relations: ['freeLine'] },
   }
 export const umlDiagramTypes = Object.keys(umlDefinitions) as UmlDiagramType[]
 export const annotationKinds: NodeKind[] = ['text', 'textbox']
@@ -101,13 +104,15 @@ export function resolveDrawnRelation(type: DiagramType, tool: RelationTool, sour
 }
 export function nodeDiagramType(kind: NodeKind): DiagramType {
   if (isGroupingFrame(kind)) return 'free'
-  return umlDiagramTypes.find((type) => umlDefinitions[type].nodes.includes(kind)) ?? 'free'
+  if (kind === 'flowStart' || kind === 'flowEnd' || kind === 'flowConnector') return 'flowchart'
+  return umlDiagramTypes.find((type) => type !== 'schematic' && type !== 'flowchart' && umlDefinitions[type].nodes.includes(kind)) ?? 'free'
 }
 export const isSequenceRelation = (kind: RelationKind) => umlDefinitions.sequence.relations.includes(kind)
 export function edgeDiagramType(doc: Diagram, edge: DiagramEdge): DiagramType {
   if (edge.kind === 'freeLine') return 'free'
   if (doc.diagramType !== 'free') return doc.diagramType
   if (edge.kind === 'communicationLink') return 'communication'
+  if (edge.kind === 'flowArrow') return 'flowchart'
   const a = doc.nodes.find((node) => node.id === edge.source)
   const b = doc.nodes.find((node) => node.id === edge.target)
   if (!a || !b) return 'free'
@@ -141,6 +146,7 @@ export const circleKinds = new Set<NodeKind>([
   'usecase',
   'ellipse',
   'circle',
+  'flowConnector',
 ])
 export const diamondKinds = new Set<NodeKind>(['decision', 'merge', 'choice', 'flowDiamond', 'erRelationship'])
 export function canConnect(
@@ -151,6 +157,7 @@ export function canConnect(
   self = false,
 ): boolean {
   if (a === 'freehand' || b === 'freehand') return false
+  if (kind === 'flowArrow') return (type === 'flowchart' || type === 'free') && canConnectFlowchart(a, b, self)
   if (type === 'free') {
     if (kind === 'freeLine') return !self
     if (kind === 'communicationLink') return canConnect('communication', a, b, kind, self)
@@ -181,6 +188,7 @@ export function canConnect(
     !diagramDefinitions[type].nodes.includes(b)
   )
     return false
+  if (type === 'schematic') return !self && !isGroupingFrame(a) && !isGroupingFrame(b)
   if (type === 'architecture' || type === 'functionTree') return !self
   if (type === 'usecase')
     return (
@@ -314,6 +322,7 @@ export function validateUmlDocument(doc: Diagram) {
       doc.diagramType !== 'composite' &&
       doc.diagramType !== 'profile' &&
       doc.diagramType !== 'architecture' &&
+      doc.diagramType !== 'schematic' &&
       doc.diagramType !== 'deployment' &&
       doc.diagramType !== 'package' &&
       doc.diagramType !== 'free' &&
@@ -491,7 +500,7 @@ export function relationVisual(e: Pick<DiagramEdge, 'kind' | 'wholeEnd' | 'pendi
     dashed,
     triangle,
     diamond,
-    filled: kind === 'composition' || kind === 'sync' || kind === 'profileExtension',
+    filled: kind === 'composition' || kind === 'sync' || kind === 'profileExtension' || kind === 'flowArrow',
     whole: e.wholeEnd ?? 'source',
     none,
   }

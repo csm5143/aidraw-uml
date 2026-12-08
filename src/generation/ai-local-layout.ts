@@ -42,13 +42,10 @@ export function placeInsertedLaneSteps(
 ) {
   const existing = new Set(before.nodes.map(({ id }) => id))
   const flows = doc.edges.filter(({ kind }) => kind === 'controlFlow')
-  for (const node of doc.nodes) {
-    if (
-      (node.kind !== 'action' && node.kind !== 'decision') ||
-      existing.has(node.id) ||
-      positioned.has(node.id)
-    )
-      continue
+  // Place the new decision before positioning the action on its side branch.
+  const inserted = doc.nodes.filter(node => !existing.has(node.id) && !positioned.has(node.id))
+  for (const node of inserted.toSorted((a, b) => Number(b.kind === 'decision') - Number(a.kind === 'decision'))) {
+    if (node.kind !== 'action' && node.kind !== 'decision') continue
     const incoming = flows.filter(({ target }) => target === node.id)
     const outgoing = flows.filter(({ source }) => source === node.id)
     if (incoming.length !== 1 || (node.kind === 'action' && outgoing.length !== 1)) continue
@@ -60,10 +57,12 @@ export function placeInsertedLaneSteps(
         outgoing.some(({ target }) => target === edge.target) &&
         !flows.some((flow) => flow.source === source && flow.target === edge.target),
     )
-    if (replaced.length !== 1) continue
-    const [{ target }] = replaced
-    const a = doc.nodes.find(({ id }) => id === source),
-      b = doc.nodes.find(({ id }) => id === target)
+    const a = doc.nodes.find(({ id }) => id === source)
+    const sideBranch = node.kind === 'action' && a?.kind === 'decision' && !existing.has(a.id) &&
+      existing.has(outgoing[0].target)
+    const target = replaced.length === 1 ? replaced[0].target : sideBranch ? outgoing[0].target : undefined
+    if (!target) continue
+    const b = doc.nodes.find(({ id }) => id === target)
     const group = doc.nodes.find(({ id, lanes }) => id === a?.parentId && lanes)
     if (!group || !a || !b || b.parentId !== group.id) continue
     const sameLane = a.laneId && a.laneId === b.laneId ? a.laneId : undefined

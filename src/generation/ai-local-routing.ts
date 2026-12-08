@@ -1,7 +1,8 @@
 import { crossesNode } from '../core/checks'
+import { renderSvg, type ExportLayout } from '../export/export'
 import { projectAttachment, samePoint } from '../core/geometry'
 import { worldPosition, type Diagram, type DiagramEdge, type Point } from '../core/model'
-import { routeOrthogonal } from '../core/orthogonal-layout'
+import { routeOrthogonal, segmentTouchesCaption } from '../core/orthogonal-layout'
 import { isContainer } from '../core/swimlanes'
 import { compareToOtherPaths, measureAiRoutes, routeEntersEndpoint, routePoints } from './ai-route-checks'
 import { activityLaneHeaders, activityRouteHitsHeader, laneBorderCrowding, laneBorderSegments, routeActivity } from './activity-layout'
@@ -28,7 +29,9 @@ export function routeEditedStructure(
       .map(({ id }) => id),
   )
   if (!edited.size && !changed.size) return
-  const edges = doc.edges.filter((edge) => !edge.pendingRelation && edge.kind !== 'freeLine')
+  const edges = doc.edges.filter((edge) => !edge.pendingRelation &&
+    (edge.kind !== 'freeLine' || (doc.diagramType === 'schematic' && edge.source && edge.target && edge.routing !== 'curve')),
+  )
   const earlierEdges = new Map(before.edges.map((edge) => [edge.id, edge]))
   const affected = (edge: DiagramEdge) => {
     if (edited.has(edge.id)) return true
@@ -383,7 +386,22 @@ function detours(doc: Diagram, edge: DiagramEdge, path: Point[]) {
   return candidates
 }
 
-export function separateAiLines(doc: Diagram, ids: string[]) {
+export function routeLabelConflicts(layout: ExportLayout, edgeId: string) {
+  const conflicts = new Set<string>()
+  const selected = layout.routes.find(({ cell }) => cell === edgeId)
+  if (!selected) return conflicts
+  for (const { cell, text, box } of layout.texts) {
+    for (const route of cell === edgeId ? layout.routes : [selected]) {
+      if (route.points.slice(1).some((point, i) =>
+        segmentTouchesCaption([route.points[i], point], box))) {
+        conflicts.add(JSON.stringify([route.cell, cell, text]))
+      }
+    }
+  }
+  return conflicts
+}
+
+export function separateAiLines(doc: Diagram, ids: string[], avoidLabels = false) {
   const comparable = (edge: DiagramEdge) =>
     !edge.pendingRelation && edge.messageY === undefined && edge.routing !== 'curve'
   const requested = [...new Set(ids)].map((id) => {
@@ -395,7 +413,10 @@ export function separateAiLines(doc: Diagram, ids: string[]) {
   const others = doc.edges.filter(comparable)
   if (others.length > 180 || others.reduce((sum, e) => sum + e.vertices.length, 0) > 1500)
     throw Error('图纸连线较多，请在画布上手动调整这些路径。')
+  if (avoidLabels && (doc.nodes.length > 80 || doc.edges.length > 100))
+    throw Error('当前图纸较大，请在画布上调整选中连线的折点。')
   let adjusted = false
+  let blocked = false
   for (const edge of requested) {
     const path = routePoints(doc, edge)
     const a = path[0],
@@ -405,6 +426,7 @@ export function separateAiLines(doc: Diagram, ids: string[]) {
     const compare = compareToOtherPaths(
       others.filter((e) => e.id !== edge.id).map((e) => routePoints(doc, e)),
       preferredRouteSpacing(doc.diagramType),
+      avoidLabels && doc.diagramType === 'er',
     )
     const score = (points: Point[]) => {
       const { crossings, overlap, closeParallel } = compare(points)
@@ -412,11 +434,20 @@ export function separateAiLines(doc: Diagram, ids: string[]) {
     }
     const initial = score(path)
     const initiallyCrossesNode = crossesNode(doc, edge) || routeEntersEndpoint(doc, edge, path)
-    if (!initial.collisions && !initial.shared && !initiallyCrossesNode) continue
+    const currentLabels = avoidLabels
+      ? routeLabelConflicts(renderSvg(doc, {}, { collectLayout: true }).layout!, edge.id) : undefined
+    if (currentLabels) {
+      if (!currentLabels.size) continue
+      blocked = true
+    } else if (!initial.collisions && !initial.shared && !initiallyCrossesNode) continue
     let best = initiallyCrossesNode ? Infinity : initial.shared + 20 * initial.collisions
     let replacement: DiagramEdge | undefined
+    let bestLabelCount = currentLabels?.size ?? 0
     const originalLength = routeLength(path)
-    for (const route of lineSeparationCandidates(doc, edge, path, others)) {
+    const candidates = lineSeparationCandidates(doc, edge, path, others)
+    if (currentLabels && edge.routing === 'manual')
+      candidates.unshift({ ...edge, routing: 'straight', vertices: [] })
+    for (const route of candidates) {
       if (crossesNode(doc, route)) continue
       const points = routePoints(doc, route)
       if (routeEntersEndpoint(doc, route, points)) continue
@@ -431,7 +462,16 @@ export function separateAiLines(doc: Diagram, ids: string[]) {
       if (next.collisions > initial.collisions) continue
       const value =
         next.shared + 20 * next.collisions + Math.max(0, routeLength(points) - originalLength) * 0.025
-      if (value < best) {
+      if (currentLabels) {
+        if (next.shared > initial.shared + 0.01) continue
+        const trial = { ...doc, edges: doc.edges.map((item) => item.id === edge.id ? route : item) }
+        const layout = renderSvg(trial, {}, { collectLayout: true }).layout!
+        const nextLabels = routeLabelConflicts(layout, edge.id)
+        if (nextLabels.size >= currentLabels.size || [...nextLabels].some((key) => !currentLabels.has(key))) continue
+        if (nextLabels.size > bestLabelCount || (nextLabels.size === bestLabelCount && value >= best)) continue
+        bestLabelCount = nextLabels.size
+      }
+      if (currentLabels || value < best) {
         replacement = route
         best = value
       }
@@ -441,7 +481,10 @@ export function separateAiLines(doc: Diagram, ids: string[]) {
       adjusted = true
     }
   }
-  if (!adjusted) throw Error('未找到能改善这些连线且避开其他图形的路径，请尝试缩小范围。')
+  if (!adjusted) {
+    if (avoidLabels) throw Error(blocked ? '未找到能避开文字且保留连接的走线。' : '所选连线当前没有压到可见文字。')
+    throw Error('未找到能改善这些连线且避开其他图形的路径，请尝试缩小范围。')
+  }
 }
 
 export function lineSeparationCandidates(

@@ -34,7 +34,7 @@ export function CanvasLabelEditor({
   const { graph } = canvas
   const { id, kind, width, height, style } = node
   const position = worldPosition(node, engine.getSnapshot().document.nodes)
-  const vertical = kind === 'functionModule'
+  const vertical = kind === 'functionModule' && !node.functionTextHorizontal
   useLayoutEffect(() => {
     const element = box.current
     const paper = element?.parentElement

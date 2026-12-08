@@ -19,9 +19,16 @@ export const commonShapes = {
   flowData: ['输入输出', 160, 72],
   database: ['数据库', 120, 94],
   document: ['文档', 148, 92],
+  documentStack: ['文件组', 164, 96],
+  server: ['服务器', 148, 88],
+  browserWindow: ['网页窗口', 168, 94],
+  queue: ['消息队列', 168, 72],
   groupFrame: ['虚线分组框', 320, 216],
   umlNote: ['UML 注释', 186, 100],
   terminator: ['开始／结束', 144, 62],
+  flowStart: ['开始', 142, 56],
+  flowEnd: ['结束', 142, 56],
+  flowConnector: ['同页连接点', 56, 56],
   subprocess: ['子流程', 168, 72],
   manualInput: ['手动输入', 150, 80],
   preparation: ['准备', 148, 72],
@@ -33,6 +40,13 @@ export const commonShapes = {
   star: ['五角星', 150, 144],
   offPage: ['跨页连接', 104, 90],
 } as const
+
+export const schematicShapeKinds = [
+  'rectangle', 'roundedRectangle', 'ellipse', 'circle', 'flowDiamond', 'flowData',
+  'database', 'document', 'documentStack', 'server', 'browserWindow', 'queue',
+  'cloud', 'terminator', 'subprocess', 'step', 'text',
+] as const satisfies readonly NodeKind[]
+export const isSchematicShape = (kind: NodeKind) => (schematicShapeKinds as readonly NodeKind[]).includes(kind)
 
 export type CommonShape = keyof typeof commonShapes
 export const commonShapeKinds = Object.keys(commonShapes) as CommonShape[]

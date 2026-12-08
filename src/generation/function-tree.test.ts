@@ -28,6 +28,20 @@ const draft = {
   ],
 } as const
 
+it('keeps names horizontal in a left-to-right tree and places children to the right', () => {
+  const { document } = compileAiDraft('functionTree', {
+    ...draft,
+    orientation: 'leftRight',
+    functions: [{ id: 'producer', name: 'Producer Management' }, { id: 'order', name: '订单管理' }],
+  })
+  const [root, first, second] = document.nodes
+  expect(first.x).toBeGreaterThan(root.x + root.width)
+  expect(second.x).toBe(first.x)
+  expect(second.y).toBeGreaterThan(first.y + first.height)
+  expect(first.functionTextHorizontal).toBe(true)
+  expect(nodeParts(first).filter(({ tag }) => tag === 'text').map(({ text }) => text).join(' ')).toBe('Producer Management')
+})
+
 it('renders the same editable vertical tree in the document and export', () => {
   const { document, warnings } = compileAiDraft('functionTree', draft)
   const [root, menu] = document.nodes

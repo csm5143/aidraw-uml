@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { persistPreferences, readPreferences } from '../persistence/preferences'
 import { EditorEngine } from '../core/editor'
 import { emptyDiagram } from '../core/model'
 import { decodeDocument } from '../core/migrations'
@@ -13,6 +14,19 @@ describe('diagram palettes', () => {
     expect(readLibrarySelection([])).toEqual([])
     expect(readLibrarySelection(['unused', 'basic', 'er', 'basic'])).toEqual(['basic', 'er'])
     expect(new Set(diagramFamilies.flatMap(({ types }) => types))).toEqual(new Set(umlDiagramTypes))
+  })
+
+  it('preserves the earlier flowchart symbols library independently of the new diagram library', () => {
+    const values = new Map([['aidraw-workspace-preferences', JSON.stringify({ shapeLibraries: ['flowchart'] })]])
+    vi.stubGlobal('localStorage', { getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value) })
+    try {
+      expect(readPreferences().shapeLibraries).toEqual(['flowchartSymbols'])
+      persistPreferences({ ...readPreferences(), shapeLibraries: ['flowchartSymbols', 'flowchart'] })
+      expect(readPreferences().shapeLibraries).toEqual(['flowchartSymbols', 'flowchart'])
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('saves and exports every shape in the basic library', () => {

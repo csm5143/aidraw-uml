@@ -77,6 +77,29 @@ async function edit(doc: Diagram, prompt: string, operations: unknown) {
 }
 
 describe('v0.24 coursework acceptance', () => {
+  it('recovers an explicit approval condition on its own transition without another model request', () => {
+    const rules = readCourseworkRequirements('state', [
+      '教师检查资料：资料齐全则批准，进入「已批准」并结束；否则退回，进入「待补正」。',
+    ])
+    expect(rules).toEqual([{ kind: 'transitionGuard', target: '已批准', condition: '资料齐全', event: '批准' }])
+    const doc = compileAiDraft('state', {
+      specVersion: 1, diagramType: 'state', title: '借用申请',
+      states: [{ kind: 'stateInitial', id: 'i' }, { kind: 'state', id: 'p', name: '待审批' },
+        { kind: 'state', id: 'a', name: '已批准' }, { kind: 'stateFinal', id: 'f' }],
+      transitions: [{ source: 'i', target: 'p' }, { source: 'p', target: 'a', trigger: '批准' }, { source: 'a', target: 'f' }],
+    }).document
+    const target = doc.edges.find((edge) => edge.trigger === '批准')!
+    expect(inspectCourseworkCoverage(doc, rules)[0].cells).toEqual([target.id])
+    const filled = previewCourseworkFill(doc, rules, 0).document
+    expect(filled.edges.find((edge) => edge.id === target.id)?.guard).toBe('资料齐全')
+    expect(inspectCourseworkCoverage(filled, rules)).toEqual([])
+    expect(filled.nodes).toEqual(doc.nodes)
+    expect(filled.edges.filter((e) => e.id !== target.id)).toEqual(doc.edges.filter((e) => e.id !== target.id))
+    const conflicting = readCourseworkRequirements('state', ['已获授权则批准，进入「已批准」。'])
+    expect(inspectCourseworkCoverage(filled, conflicting)[0].operations).toBeUndefined()
+    expect(inspectCourseworkCoverage(doc, [...rules, ...conflicting]).every((gap) => !gap.operations)).toBe(true)
+  })
+
   it('keeps the dense refund ledger and the direction of both critical refund flows across two edits', async () => {
     const { draft, prompt, edits, mustKeep } = refundCoursework
     const document = compileAiDraft('dfd', draft).document
@@ -217,7 +240,7 @@ describe('v0.24 coursework acceptance', () => {
       const dfd = kind === 'dfd'
       const prompt = dfd
         ? '画退款数据流图。顾客向退款系统提交「退款申请」。退款系统向顾客返回「退款结果」。退款系统向顾客发送「退款回执」。'
-        : libraryCoursework.prompt
+        : libraryCoursework.prompt.replace('图书借阅系统 E-R 图', '图书借阅模块 E-R 图')
       const spec = dfd
         ? {
             title: '退款数据流图',
@@ -233,6 +256,7 @@ describe('v0.24 coursework acceptance', () => {
           }
         : {
             ...libraryCoursework.draft,
+            scope: 'module',
             relationships: libraryCoursework.draft.relationships.map((relation) => ({
               ...relation,
               attributes: relation.attributes?.filter(({ name }) => name !== '应还日期'),

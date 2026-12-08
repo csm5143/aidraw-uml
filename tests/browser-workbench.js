@@ -93,6 +93,10 @@ export async function runWorkbenchSmoke() {
   try {
     mount()
     await tick()
+    if (new URLSearchParams(location.search).get('case') === 'drawing-agent') {
+      await checkDrawingAgent()
+      return { passed }
+    }
     if (new URLSearchParams(location.search).get('case') === 'chat-reading') {
       await checkChatReadingPosition()
       return { passed }
@@ -1985,6 +1989,172 @@ export async function runWorkbenchSmoke() {
       for (let i = 0; i < 30 && !thread.textContent.includes('参与者代表'); i++) await tick()
       assert(thread.textContent.includes('参与者代表') && Math.abs(offset() - reading) <= 1,
         'a new reply arrives without pulling a reader away from a historical preview')
+    } finally {
+      window.fetch = originalFetch
+    }
+  }
+
+  async function checkDrawingAgent() {
+    const { activitySamples } = await import('/src/generation/activity-samples.ts')
+    const source = '归还时验收设备，验收记录须保存。'
+    const calls = []
+    let flagCoverage = false
+    let reviewWasHidden = false
+    const originalFetch = window.fetch
+    window.fetch = (url, options) => {
+      if (url !== '/api/diagrams/generate') return originalFetch(url, options)
+      const body = JSON.parse(options.body)
+      calls.push(body)
+      if (!body.collectionMode && !body.crossDiagram) {
+        const id = body.current?.canvas?.selected[0]
+        return Promise.resolve(Response.json(id
+          ? { action: 'edit', operations: [{ type: 'rename', id, name: '借阅人' }] }
+          : { action: 'generate', diagramType: 'usecase', spec: librarySpec() }))
+      }
+      if (body.collectionMode === 'plan') return Promise.resolve(Response.json({
+        action: 'planCollection', title: '借还课设', facts: '设备借还', tasks: [
+          { kind: 'activity', title: '归还活动图', requirements: '归还时验收设备。' },
+          { kind: 'usecase', title: '借还用例图', requirements: '用户办理借还。' },
+        ],
+      }))
+      if (body.crossDiagram) {
+        if (body.crossDiagram.canvases.length === 1) {
+          const node = body.crossDiagram.canvases[0].document.nodes.find(n => n.kind === 'action')
+          return Promise.resolve(Response.json({ action: 'crossReview', message: '按答复修改。', drawings: [{
+            diagram: 'd1', status: 'change', reason: '写明验收责任人。', evidence: '由归还人登记',
+            operations: [{ type: 'rename', id: node.id, name: '归还人登记验收记录' }],
+          }] }))
+        }
+        reviewWasHidden = !host.querySelector('.ai-collection-row button[aria-expanded], .ai-collection-actions button')
+        return Promise.resolve(Response.json({
+          action: 'crossReview', message: '已核对两个预览。', drawings: [
+            { diagram: 'd1', status: 'review', reason: '材料未指定登记人。', question: '验收记录由谁登记？' },
+            { diagram: 'd2', status: 'keep', reason: '已核对。' },
+          ],
+        }))
+      }
+      const activity = body.collectionMode === 'activity'
+      return Promise.resolve(Response.json({
+        action: 'generate', diagramType: body.collectionMode,
+        spec: activity ? activitySamples[0] : librarySpec(),
+        ...(activity && flagCoverage && { coverageWarnings: ['可能遗漏验收记录。'] }),
+      }))
+    }
+    const waitFor = async (condition) => {
+      for (let attempt = 0; attempt < 40; attempt++) {
+        if (await condition()) return
+        await tick()
+      }
+      throw Error('AI workflow timed out: ' + host.querySelector('#ai-drawing-panel')?.textContent.slice(-450))
+    }
+    const send = async (prompt) => {
+      value('描述要画或修改的内容', prompt)
+      await waitFor(() => host.querySelector('#ai-drawing-panel button[aria-label="发送"]:enabled'))
+      click('发送')
+    }
+    const showPreview = async () => {
+      await waitFor(() => host.querySelector('.ai-review .ai-preview-toggle'))
+      const toggle = host.querySelector('.ai-review .ai-preview-toggle[aria-expanded="false"]')
+      if (toggle) flushSync(() => toggle.click())
+    }
+    async function submit(flag) {
+      flagCoverage = flag
+      click('新对话')
+      const picker = host.querySelector('#ai-drawing-panel input[type=file]')
+      const attachments = new DataTransfer()
+      attachments.items.add(new File([source], '任务书.txt', { type: 'text/plain' }))
+      picker.files = attachments.files
+      flushSync(() => picker.dispatchEvent(new Event('change', { bubbles: true })))
+      await waitFor(() => host.querySelector('.ai-queued-files')?.textContent.includes('任务书.txt'))
+      await send('按文档生成一整套课设图')
+      await waitFor(async () => (await aiHistory.load()).conversation?.collectionBatch?.delivery === 'checked')
+    }
+    try {
+      click('AI 画图')
+      await send('画图书借阅用例图')
+      await showPreview()
+      checkPreviewMenu()
+      click('保存到画布')
+      await waitFor(() => ws.getSnapshot().active.id !== firstId)
+      const active = ws.getSnapshot().active
+      const original = active.engine.getSnapshot().document
+      assert(calls.length === 1 && original.diagramType === 'usecase', 'single generation opens the saved preview')
+      const target = original.nodes.find(({ kind }) => kind === 'actor')
+      flushSync(() => active.engine.setSelection([target.id]))
+      await send('把选中的参与者名称改为「借阅人」')
+      await waitFor(() => host.querySelector('.ai-preview-name')?.textContent.includes('待应用'))
+      await showPreview()
+      assert(active.engine.getSnapshot().document === original && calls[1].current.canvas.selected[0] === target.id,
+        'local edit sends the selected ID and preserves the live canvas while previewing')
+      click('应用修改')
+      await waitFor(() => active.engine.getSnapshot().document.nodes.some(({ label }) => label === '借阅人'))
+      const changed = active.engine.getSnapshot().document
+      assert(JSON.stringify(changed.edges) === JSON.stringify(original.edges) &&
+        JSON.stringify(changed.nodes.filter(({ id }) => id !== target.id)) === JSON.stringify(original.nodes.filter(({ id }) => id !== target.id)),
+      'applying the edit preserves unrelated nodes and edges')
+      calls.length = 0
+      await submit(false)
+      assert(calls.map(({ collectionMode }) => collectionMode).join() === 'plan,activity,usecase',
+        'clean collection uses three requests for planning and two drafts')
+      assert(calls[0].attachments[0].text === source && calls.slice(1).every(({ collectionSources }) =>
+        collectionSources[0].text === source), 'each collection draft receives its original document')
+      click('保存为集合')
+      await waitFor(async () => (await aiHistory.load()).conversation?.collectionBatch?.tasks.every(({ diagramId }) => diagramId))
+      assert(ws.getSnapshot().active.engine.getSnapshot().document.title === '归还活动图',
+        'a locally checked collection can be saved and opened')
+      calls.length = 0
+      await submit(true)
+      assert(calls.length === 4 && calls[3].crossDiagram.purpose === 'delivery' && calls[3].attachments[0].text === source &&
+        calls[3].prompt.includes('归还活动图 · 可能遗漏验收记录。'),
+        'a coverage warning triggers one automatic cross-diagram review against the original')
+      assert(reviewWasHidden && host.querySelector('.ai-thread').textContent.includes('验收记录由谁登记？') &&
+        !host.querySelector('.ai-cross-review'), 'the first collection preview is released with only the business question')
+      click('保存为集合')
+      await waitFor(async () => (await aiHistory.load()).conversation?.collectionBatch?.tasks.every(t => t.diagramId))
+      const prior = ws.getSnapshot().active.engine.getSnapshot().document
+      await send('由归还人登记')
+      await waitFor(() => ws.getSnapshot().active.engine.getSnapshot().document.nodes.some(n => n.label === '归还人登记验收记录'))
+      const updated = ws.getSnapshot().active.engine.getSnapshot().document
+      assert(calls.length === 5 && calls[4].crossDiagram.canvases.length === 1 &&
+        calls[4].crossDiagram.canvases[0].document.id === prior.id && JSON.stringify(updated.edges) === JSON.stringify(prior.edges) &&
+        !host.querySelector('.ai-cross-review'), 'one natural reply edits only the reviewed drawing, through the chat')
+      const { compileCrossDiagramReview } = await import('/src/generation/ai-cross-review.ts')
+      const { summarizeAiConversation } = await import('/src/persistence/ai-history.ts')
+      async function restorePendingSuggestion(name) {
+        const chat = (await aiHistory.load()).conversation
+        const doc = ws.getSnapshot().active.engine.getSnapshot().document
+        const action = doc.nodes.find(n => n.kind === 'action')
+        const rows = compileCrossDiagramReview({ intent: 'edit', purpose: 'delivery',
+          canvases: [{ document: doc, selected: [] }] }, { action: 'crossReview', message: '旧版交付检查',
+          drawings: [{ diagram: 'd1', status: 'change', reason: `将动作改为「${name}」`,
+            operations: [{ type: 'rename', id: action.id, name }] }] })
+        const id = chat.turns.at(-1).id + 1
+        const legacy = { ...chat, turns: [...chat.turns, { id, role: 'assistant', text: '旧版交付检查',
+          deliveryCollectionId: chat.collectionBatch.id, crossResult: { purpose: 'delivery', message: '旧版交付检查', rows: [] } }],
+          crossPreview: { turnId: id, rows, applied: [], automatic: true } }
+        await aiHistory.save(legacy, summarizeAiConversation(legacy))
+        root.unmount()
+        root = createRoot(host)
+        mount()
+        click('AI 画图')
+        await waitFor(() => host.querySelector('.ai-thread').textContent.includes('要按这个建议修改吗'))
+        assert(!host.querySelector('.ai-cross-review') && ws.getSnapshot().active.engine.getSnapshot().document.nodes.find(n => n.id === action.id).label === action.label,
+          'restoring an old suggestion shows a plain question and leaves the saved drawing alone')
+        return action.id
+      }
+      const confirmed = await restorePendingSuggestion('复核验收记录')
+      await send('好')
+      await waitFor(() => ws.getSnapshot().active.engine.getSnapshot().document.nodes.find(n => n.id === confirmed)?.label === '复核验收记录')
+      assert(calls.length === 5, 'confirming an existing suggestion in chat reuses its edit without a model call')
+      const stale = await restorePendingSuggestion('更新验收记录')
+      const live = ws.getSnapshot().active.engine
+      flushSync(() => live.commit('用户编辑', doc => { doc.nodes.find(n => n.id === stale).label = '我刚改的名称' }))
+      await send('可以')
+      await waitFor(() => host.querySelector('.ai-thread').textContent.includes('已保留你最新的修改'))
+      await send('先不改')
+      await waitFor(() => host.querySelector('.ai-thread').textContent.includes('好的，保留当前图纸'))
+      assert(calls.length === 5 && live.getSnapshot().document.nodes.find(n => n.id === stale).label === '我刚改的名称',
+        'a stale confirmation and a later decline preserve the manual edit without sending any model requests')
     } finally {
       window.fetch = originalFetch
     }

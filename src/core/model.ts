@@ -89,6 +89,7 @@ export const relationSchema = z.enum([
   'aggregation',
   'composition',
   'controlFlow',
+  'flowArrow',
   'objectFlow',
   'transition',
   'sync',
@@ -191,6 +192,7 @@ export const nodeSchema = z
     href: z.string().max(2048).refine((value) => !!webLink(value)).optional(),
     erKey: erKeySchema.optional(),
     erModule: z.string().trim().max(80).regex(/^[^\r\n]*$/u).optional(),
+    functionTextHorizontal: z.literal(true).optional(),
     dfdNumber: z.string().trim().max(16).refine((number) => !number || dfdNumberPattern.test(number)).optional(),
     dfdNotation: dfdNotationSchema.optional(),
     dfdBoundaryProcess: z.literal(true).optional(),
@@ -315,6 +317,8 @@ export const diagramSchema = z
       'dfd',
       'functionTree',
       'architecture',
+      'schematic',
+      'flowchart',
       'free',
     ]),
     revision: z.number().int().nonnegative(),
@@ -387,6 +391,7 @@ export const relationNames: Record<RelationKind, string> = {
   aggregation: '聚合',
   composition: '组合',
   controlFlow: '控制流',
+  flowArrow: '流程箭头',
   objectFlow: '对象流',
   transition: '转移',
   sync: '同步消息',
@@ -630,17 +635,18 @@ export function validateDiagram(input: unknown): Diagram {
           doc.diagramType === 'composite' ||
           doc.diagramType === 'profile' ||
           doc.diagramType === 'architecture' ||
+          doc.diagramType === 'schematic' ||
           doc.diagramType === 'deployment' ||
           doc.diagramType === 'package' ||
           doc.diagramType === 'free') &&
         parent &&
-        canContain(node.kind, parent.kind)
+        canContain(node.kind, parent.kind, doc.diagramType)
       )
     )
       throw new Error(isNestedKind(node.kind) ? '图元必须放入兼容的容器' : '父级必须是系统边界')
     if (node.kind === 'actor' && node.parentId) throw new Error('参与者应位于系统边界外')
     worldPosition(node, doc.nodes)
-    if (parent && isNestedKind(node.kind) && !fitsContainer(node, parent))
+    if (parent && isNestedKind(node.kind, doc.diagramType) && !fitsContainer(node, parent))
       throw new Error('容器需要完整容纳内部图形，请调整大小或内部图形位置')
     if (parent?.kind === 'boundary') {
       if (
@@ -717,7 +723,8 @@ export function inspectDiagram(doc: Diagram): Issue[] {
       node.instance?.className ?? '',
       node.label.trim(),
     ])
-    if (!isCommonAnnotation(node.kind) && node.kind !== 'boundary' && node.label.trim() && names.has(name))
+    // Chen attribute names are scoped to their owner. inspectEr checks them on the ownership edges.
+    if (!isCommonAnnotation(node.kind) && node.kind !== 'boundary' && node.kind !== 'erAttribute' && node.label.trim() && names.has(name))
       issues.push({
         id: node.id,
         severity: 'warning',

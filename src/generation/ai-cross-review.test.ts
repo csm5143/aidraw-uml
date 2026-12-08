@@ -11,8 +11,51 @@ import {
 import { emptyDiagram, makeEdge, makeNode, type Diagram } from '../core/model'
 import { crossesNode } from '../core/checks'
 import { compileState } from './state-compile'
+import { compileAiDraft } from './ai-draft'
 
 describe('cross-diagram review', () => {
+  it('inserts the missing timeout branch into the original coursework flow without crossing or moving its existing cells', () => {
+    const base = compileAiDraft('activity', {
+      specVersion: 1, title: '借用审批活动图', mode: 'lanes',
+      roles: [{ id: 'b', name: '借用人' }, { id: 't', name: '指导教师' }, { id: 's', name: '系统' }],
+      steps: [
+        { id: 'submit', roleId: 'b', kind: 'action', label: '提交申请', next: 'pending' },
+        { id: 'pending', roleId: 's', kind: 'action', label: '进入待审批', next: 'check' },
+        { id: 'check', roleId: 't', kind: 'decision', label: '检查资料', branches: [
+          { guard: '资料齐全', target: 'approve' }, { guard: '资料不全', target: 'return' },
+        ] },
+        { id: 'approve', roleId: 't', kind: 'action', label: '批准', next: '$end' },
+        { id: 'return', roleId: 't', kind: 'action', label: '退回', next: 'supplement' },
+        { id: 'supplement', roleId: 'b', kind: 'action', label: '补正', next: 'submit' },
+      ],
+    }, { repairLayout: true }).document
+    const pending = base.nodes.find(node => node.label === '进入待审批')!
+    const edge = base.edges.find(edge => edge.source === pending.id)!
+    const end = base.nodes.find(node => node.kind === 'activityFinal')!
+    const branch = { type: 'insertActivityBranch', edge: edge.id, decision: '是否满48小时仍未审批',
+      guard: '满48小时仍未审批', otherwise: '未满48小时', action: '系统自动撤销', target: end.id, lane: pending.laneId }
+    const check = (operation: typeof branch) => compileCrossDiagramReview({
+      intent: 'edit', purpose: 'delivery', canvases: [{ document: base, selected: [] }],
+    }, { action: 'crossReview', message: '已核对', drawings: [
+      { diagram: 'd1', status: 'change', reason: '缺少超时路径', operations: [operation] },
+    ] })[0]
+    const doc = check(branch).candidate!.document
+    expect(doc.nodes.slice(0, base.nodes.length)).toEqual(base.nodes)
+    expect(doc.edges.filter(e => base.edges.some(old => old.id === e.id) && e.id !== edge.id))
+      .toEqual(base.edges.filter(e => e.id !== edge.id))
+    const [decision, action] = doc.nodes.slice(base.nodes.length)
+    expect([decision.laneId, action.laneId]).toEqual([pending.laneId, pending.laneId])
+    expect(doc.edges.find(e => e.id === edge.id)?.target).toBe(decision.id)
+    expect(doc.edges.slice(-3)).toMatchObject([
+      { source: decision.id, target: edge.target, guard: branch.otherwise },
+      { source: decision.id, target: action.id, guard: branch.guard },
+      { source: action.id, target: end.id },
+    ])
+    expect(inspectDelivery(doc)).toEqual([])
+    expect(check({ ...branch, target: 'unknown' }).candidate).toBeUndefined()
+    expect(check({ ...branch, lane: 'unknown' }).candidate).toBeUndefined()
+  })
+
   it('recognizes read-only and edit requests without intercepting a single target', () => {
     expect(crossDiagramIntent('跨图检查，只检查不要修改')).toBe('check')
     expect(crossDiagramIntent('跨图检查后同步修改不一致的内容')).toBe('edit')

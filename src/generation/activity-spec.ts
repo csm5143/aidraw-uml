@@ -6,23 +6,23 @@ export const ACTIVITY_LIMITS = {
   title: 60,
   role: 14,
   action: 36,
-  decision: 12,
+  decision: 24,
   guard: 18,
 }
 export const END = '$end'
 export const NEXT = '$next'
 const key = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/, '编号无效')
-const text = (max: number) =>
+const line =
   z
     .string()
     .trim()
     .min(1, '请填写内容')
-    .max(max, `最多 ${max} 个字符`)
     .regex(/^[^\r\n]*$/, '请写在同一行')
+const text = (max: number) => line.max(max, `最多 ${max} 个字符`)
 const target = z.union([key, z.literal(END)])
 const common = { id: key, roleId: key.optional() }
 const branch = z.object({ guard: text(ACTIVITY_LIMITS.guard), target }).strict()
-const specSchema = z
+export const activityStructureSchema = z
   .object({
     specVersion: z.literal(1),
     title: text(ACTIVITY_LIMITS.title),
@@ -37,7 +37,7 @@ const specSchema = z
             .object({
               ...common,
               kind: z.literal('action'),
-              label: text(ACTIVITY_LIMITS.action),
+              label: line,
               next: target,
             })
             .strict(),
@@ -45,7 +45,7 @@ const specSchema = z
             .object({
               ...common,
               kind: z.literal('decision'),
-              label: text(ACTIVITY_LIMITS.decision),
+              label: line,
               branches: z.tuple([branch, branch]),
             })
             .strict(),
@@ -56,7 +56,7 @@ const specSchema = z
   })
   .strict()
 
-export type ActivitySpec = z.infer<typeof specSchema>
+export type ActivitySpec = z.infer<typeof activityStructureSchema>
 export type ActivityStep = ActivitySpec['steps'][number]
 export type ActivityDraft = ActivitySpec
 export type ActivityForm = {
@@ -76,7 +76,7 @@ export const emptyActivity = (): ActivityDraft => ({
 })
 
 export function validateActivity(input: unknown): Validation {
-  const decoded = specSchema.safeParse(input)
+  const decoded = activityStructureSchema.safeParse(input)
   if (!decoded.success)
     return {
       problems: decoded.error.issues.map(({ path, message }) => {
@@ -122,7 +122,12 @@ export function validateActivity(input: unknown): Validation {
     }
     graph.set(step.id, destinations)
   }
-  if (problems.length) return { problems }
+  const validReferences = !problems.length
+  spec.steps.forEach((step, i) => {
+    const limit = ACTIVITY_LIMITS[step.kind]
+    if (step.label.length > limit) add(`steps.${i}.label`, `最多 ${limit} 个字符`)
+  })
+  if (!validReferences) return { problems }
 
   const reachable = new Set([spec.steps[0].id])
   for (const id of reachable) for (const next of graph.get(id) ?? []) reachable.add(next)

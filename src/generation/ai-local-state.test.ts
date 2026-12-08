@@ -85,6 +85,12 @@ describe('local state edits', () => {
     ])
     expect(result.document.edges.find(({ id }) => id === 'failed')?.effect).toContain('维修部门')
     expect(stateCaptionConflicts(result.document)).toEqual([])
+    const scoped = buildLocalEdit(base, [
+      { type: 'editRelation', id: 'failed', fields: { effect: '确认登记相关设备损坏细节并提交维修部门审核' } },
+    ], base, { prompt: '只更新效果，保留原有动作、端点和布局。' })
+    expect(scoped.document.nodes).toEqual(base.nodes)
+    expect(scoped.document.edges).toEqual(base.edges.map((edge) => edge.id === 'failed'
+      ? { ...edge, effect: '确认登记相关设备损坏细节并提交维修部门审核' } : edge))
   })
 
   it('rejects missing endpoints, outgoing final transitions and duplicate guards on ordinary states', () => {

@@ -6,6 +6,7 @@ import { preferredRouteSpacing } from '../core/route-spacing'
 import { laneBounds, SWIMLANE } from '../core/swimlanes'
 import { edgeCaption } from '../core/uml'
 import { renderSvg } from '../export/export'
+import { routeActivity } from './activity-layout'
 import { localEditBaseError } from './ai-local-edit'
 import { lineSeparationCandidates, routeLength } from './ai-local-routing'
 import {
@@ -109,7 +110,7 @@ function measure(doc: Diagram, issues: ReturnType<typeof collectIssues>) {
   }
 }
 
-export function buildRouteOptimization(base: Diagram, eligible?: ReadonlySet<string>) {
+export function buildRouteOptimization(base: Diagram, eligible?: ReadonlySet<string>, rerouteActivityCrossings = false) {
   const unavailable = routeOptimizationUnavailable(base)
   if (unavailable) throw Error(unavailable)
   const document = clone(base)
@@ -142,10 +143,17 @@ export function buildRouteOptimization(base: Diagram, eligible?: ReadonlySet<str
       const length = routeLength(path)
       const withinLane = preserveLaneBounds(document, edge, path)
       const captionClashes = captions.includes(id)
+      const tryActivityPorts = rerouteActivityCrossings && edge.kind === 'controlFlow' && original.crossings > 0
       const routes =
         edge.source === edge.target || length < 15
           ? []
-          : lineSeparationCandidates(document, edge, path, document.edges.filter(canRoute))
+          : lineSeparationCandidates(document, edge, path, document.edges.filter(canRoute), tryActivityPorts ? false : undefined)
+      if (tryActivityPorts && edge.source !== edge.target) {
+        // Route one flow against the fixed paths, using the activity router's swimlane geometry and ports.
+        const trial = { ...document }
+        routeActivity(trial, new Map(), new Set([id]))
+        routes.push(trial.edges[index])
+      }
       const variants = [{ ...edge }, ...routes]
         .flatMap((candidate, variant) => {
           const points = variant ? routePoints(document, candidate) : path
@@ -181,7 +189,7 @@ export function buildRouteOptimization(base: Diagram, eligible?: ReadonlySet<str
         paths.set(id, points)
         let next = inspectRouteCaptions(trial, paths, id)
         const obstructed = next.filter((conflict) => !existingCaptions.has(conflict) && conflict !== id)
-        if (obstructed.length > 3) continue
+        if (obstructed.length > 3 || (rerouteActivityCrossings && obstructed.some(id => !eligible?.has(id)))) continue
         for (const conflict of obstructed) {
           const affected = trial.edges.findIndex((item) => item.id === conflict)
           trial.edges[affected] = { ...trial.edges[affected] }
@@ -226,13 +234,24 @@ export function repairObstructedPreviewRoutes(document: Diagram) {
   // Keep the automatic pass small. Dense drawings use their compiler's layout and explicit route tools.
   if (document.edges.length > 24 || document.nodes.length > 32 || routeOptimizationUnavailable(document))
     return document
-  const obstructed = new Set(
-    inspectAiRoutes(document).flatMap(({ kind, ids }) => (kind === '连线穿过图形' ? ids : [])),
-  )
-  if (!obstructed.size || obstructed.size > 3) return document
+  const issues = inspectAiRoutes(document)
+  const affected = new Set(issues.flatMap(({ kind, ids }) => kind === '连线穿过图形' ? ids : []))
+  if (affected.size > 3) return document
+  const activity = document.diagramType === 'activity'
+  if (activity) {
+    for (const { kind, ids } of issues) {
+      if (kind !== '连线交叉') continue
+      // Keep a crossing pair together and bound the work on the interactive preview.
+      if (new Set([...affected, ...ids]).size > 4) continue
+      for (const id of ids) affected.add(id)
+    }
+  }
+  if (!affected.size) return document
   try {
-    const { document: repaired, before, after, changedIds } = buildRouteOptimization(document, obstructed)
-    if (after.through < before.through && changedIds.every((id) => obstructed.has(id))) return repaired
+    const { document: repaired, before, after, changedIds } = buildRouteOptimization(document, affected, activity)
+    const reducedCrossings = activity && after.crossings < before.crossings && after.through <= before.through &&
+      after.closeParallel <= before.closeParallel && after.overlap <= before.overlap
+    if ((after.through < before.through || reducedCrossings) && changedIds.every(id => affected.has(id))) return repaired
   } catch {
     // The original preview remains usable if the optional layout pass cannot complete.
   }
