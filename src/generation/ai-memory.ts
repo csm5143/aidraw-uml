@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { AiTurn } from '../persistence/ai-history'
+import { projectTemporaryTurns, retainedMaterialText, temporaryMaterial } from './ai-temporary-material'
 
 const turnId = z.number().int().nonnegative().safe()
 const identifier = z.string().min(1).max(100)
@@ -23,7 +24,7 @@ export const ruleRevisionSchema = z.object({
 export type RuleRevision = z.infer<typeof ruleRevisionSchema>
 
 export function explicitRuleText(text: string) {
-  return /^(?:(?:补充|新增)课设规则|已纠正规则)\s*[:：]\s*([\s\S]+)$/u.exec(text)?.[1]?.trim()
+  return /^(?:(?:补充|新增)课设规则|已纠正规则)\s*[:：]\s*([\s\S]+)$/u.exec(temporaryMaterial(text)?.before || text)?.[1]?.trim()
 }
 
 export function filterRuleHistory<T extends { id?: number; text: string; role: 'user' | 'assistant'; scopeId?: string }>(
@@ -64,6 +65,7 @@ export const aiMemoryBatchSchema = z
         text: z.string().min(1).max(1200),
         scopeId: identifier.optional(),
         question: z.literal(true).optional(),
+        excerpt: z.literal(true).optional(),
       })
       .strict(),
   )
@@ -98,8 +100,18 @@ export type AiMemoryChanges = z.infer<typeof aiMemoryChangesSchema>
 
 const clean = (text: string) => text.replace(/\s+/gu, ' ').trim()
 
-export function planMemoryBatch(turns: AiTurn[], through = -1): AiMemoryBatch | undefined {
-  const relevant: AiMemoryBatch = turns.flatMap(({ id, role, text, scopeId, question }) =>
+export function withoutExpiredMemory(memory: AiMemory | undefined, turns: AiTurn[]) {
+  if (!memory?.entries.some(({ confirmed }) => !confirmed)) return memory
+  const expired = new Map(turns.flatMap(({ id, role, text }) =>
+    role === 'user' && temporaryMaterial(text) ? [[id, clean(retainedMaterialText(text))]] : []))
+  return expired.size ? { ...memory, entries: memory.entries.filter(({ confirmed, sourceTurnId, text }) => {
+    const retained = expired.get(sourceTurnId)
+    return confirmed || retained === undefined || retained.includes(clean(text))
+  }) } : memory
+}
+
+export function planMemoryBatch(turns: AiTurn[], through = -1, forContextPressure = false): AiMemoryBatch | undefined {
+  const relevant: AiMemoryBatch = projectTemporaryTurns(turns).flatMap(({ id, role, text, scopeId, question }) =>
     clean(text) && !explicitRuleText(text) && (role === 'user' || !/^已(?:生成|准备|应用|保存|更新)/u.test(text))
       ? [
           {
@@ -116,7 +128,7 @@ export function planMemoryBatch(turns: AiTurn[], through = -1): AiMemoryBatch | 
   if (relevant[end - 1]?.question && relevant[end]?.role === 'user') end--
   const eligible = relevant.slice(0, end).filter(({ id }) => id > through)
   const weight = eligible.reduce((total, { text }) => total + text.length, 0)
-  if (eligible.length < 12 && weight < 2400) return
+  if (!forContextPressure && eligible.length < 12 && weight < 2400) return
   let length = 0
   let stop = 0
   while (stop < eligible.length && stop < maxBatch && length + eligible[stop].text.length <= batchBudget)
@@ -145,7 +157,7 @@ export function applyMemoryChanges(
     const mayReplace = (old: AiMemoryEntry) =>
       source.role === 'user' &&
       old.sourceTurnId < source.id &&
-      (!old.scopeId || old.scopeId === source.scopeId)
+      old.scopeId === source.scopeId
     if (change.op === 'forget') {
       const old = byId.get(change.id)
       if (old?.confirmed) continue
@@ -153,7 +165,7 @@ export function applyMemoryChanges(
       byId.delete(old.id)
       continue
     }
-    const scopeId = change.kind === 'rule' ? undefined : source.scopeId
+    const scopeId = source.scopeId
     if (change.kind === 'constraint' && !scopeId) throw Error('单图记忆缺少图纸')
     const replacements = (change.replaces ?? []).flatMap((id) => {
       const old = byId.get(id)
@@ -174,6 +186,21 @@ export function applyMemoryChanges(
     .sort((a, b) => Number(!!b.confirmed) - Number(!!a.confirmed) || Number(a.kind === 'open') - Number(b.kind === 'open') || b.sourceTurnId - a.sourceTurnId)
     .slice(0, maxEntries)
   return { through, entries } satisfies AiMemory
+}
+
+// Old checkpoints stored every rule at conversation scope, even when the user
+// stated it on a drawing. Recover its scope from the original transcript.
+export function restoreMemoryScopes(memory: AiMemory | undefined, turns: AiTurn[]) {
+  if (!memory?.entries.some((entry) => entry.kind === 'rule' && !entry.scopeId)) return memory
+  const scopes = new Map(turns.filter(({ role }) => role === 'user').map(({ id, scopeId }) => [id, scopeId]))
+  return {
+    ...memory,
+    entries: memory.entries.map((entry) => {
+      if (entry.scopeId || entry.kind !== 'rule') return entry
+      const scopeId = scopes.get(entry.sourceTurnId)
+      return scopeId ? { ...entry, scopeId } : entry
+    }),
+  }
 }
 
 export function remapMemoryScope(memory: AiMemory | undefined, from?: string, to?: string) {

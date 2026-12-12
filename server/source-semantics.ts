@@ -421,14 +421,20 @@ export function sourceErOverviewFields(spec: Er, prompt: string, sources: string
   return { spec: { ...sourced, entities, relationships }, missing: [], omitted: false }
 }
 
-export function assertErOverview(spec: Er) {
+export function assertErOverview(spec: Er, sources: string[] = []) {
   if (spec.scope !== 'system' || spec.entities.length <= 1) return
   const connected = new Set(
     spec.relationships
       .filter(({ participants }) => new Set(participants.map(({ entity }) => entity)).size > 1)
       .flatMap(({ participants }) => participants.map(({ entity }) => entity)),
   )
-  const isolated = spec.entities.filter(({ id }) => !connected.has(id))
+  const clauses = sources.flatMap((text) => text.split(/[。；;\n]/u).map(normalized))
+  const isolated = spec.entities.filter(({ id, name }) =>
+    !connected.has(id) && !(spec.notation === 'crow' && clauses.some((clause) =>
+      new RegExp('^[-#]*(?:\\d+[.、])?[「“]?' + escapePattern(normalized(name).replace(/表$/u, '')) +
+        '表?[」”]?(?:作为|为|是)?(?:独立(?:数据)?表|[：:][^。]{0,90}(?:保留独立表|不画联系|没有(?:证实|明确|可确认)的关联))', 'u').test(clause),
+    )),
+  )
   if (isolated.length)
     throw new DraftValidationError([
       {

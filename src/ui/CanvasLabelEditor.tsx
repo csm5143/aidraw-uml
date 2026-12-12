@@ -11,6 +11,7 @@ export function canEditCanvasLabel(node: DiagramNode) {
     !node.lanes &&
     !node.fragment &&
     !node.tableCells &&
+    !node.vectorPath &&
     (!symbolKinds.has(node.kind) ||
       node.kind === 'decision' ||
       node.kind === 'merge' ||

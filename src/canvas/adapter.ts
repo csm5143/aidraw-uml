@@ -16,6 +16,7 @@ import { canConnectComposite, isCompositeConnector, syncCompositePorts } from '.
 import { ActivationTools } from './activation-tools'
 import { sequenceFrameReveal } from './sequence-viewport'
 import { FreehandInput } from './freehand-input'
+import { bendPath, effectTree } from '../core/vector-effects'
 import { centerline, inkNodePoints, makeInkNode, type InkStyle } from '../core/freehand'
 import { messageRange, clamp } from '../core/constraints'
 import {
@@ -94,6 +95,10 @@ Graph.registerNode('aidraw-usecase', { inherit: 'ellipse' }, true)
 Graph.registerNode('aidraw-boundary', { inherit: 'rect' }, true)
 Graph.registerNode('aidraw-swimlaneGroup', { inherit: 'rect' }, true)
 Graph.registerNode('aidraw-freehand', { inherit: 'rect' }, true)
+Graph.registerNode('aidraw-vectorPath', {
+  inherit: 'rect',
+  markup: [{ tagName: 'path', selector: 'vector' }],
+}, true)
 
 const connectionGroups = {
   point: {
@@ -123,6 +128,7 @@ const connectionGroups = {
 }
 
 const storedStyle = defaultStyle()
+let paintId = 0
 const canvasLine = 'var(--wb-drawing-line, #454754)'
 const canvasBackground = 'var(--wb-paper, #ffffff)'
 
@@ -277,8 +283,8 @@ function edgeAttrs(kind: RelationKind, data?: DiagramEdge, themed = false) {
       strokeDasharray: v.dashed ? '5 4' : null,
       markerStart: 'none',
       markerEnd: 'none',
-      sourceMarker: v.diamond && v.whole === 'source' ? diamond : crow(e.sourceMultiplicity),
-      targetMarker: v.diamond ? (v.whole === 'target' ? diamond : null) : v.none ? crow(e.targetMultiplicity) : arrow,
+      sourceMarker: v.diamond && v.whole === 'source' ? diamond : v.navigableSource ? arrow : crow(e.sourceMultiplicity),
+      targetMarker: v.diamond ? (v.whole === 'target' ? diamond : null) : v.none && !v.navigableTarget ? crow(e.targetMultiplicity) : arrow,
     },
   }
 }
@@ -314,6 +320,7 @@ export type EdgeEndEdit = {
 }
 
 export class CanvasAdapter {
+  private readonly paintIds = new WeakMap<Node, string>()
   readonly graph: Graph
   private swimlaneTools?: SwimlaneTools
   private activationTools?: ActivationTools
@@ -426,7 +433,8 @@ export class CanvasAdapter {
             zIndex: this.engine.getSnapshot().document.nodes.filter(isContainer).length,
           }),
         validateConnection: ({ sourceCell, targetCell, edge }) => {
-          if (sourceCell?.getData()?.kind === 'freehand' || targetCell?.getData()?.kind === 'freehand')
+          if (['freehand', 'vectorPath'].includes(sourceCell?.getData()?.kind) ||
+            ['freehand', 'vectorPath'].includes(targetCell?.getData()?.kind))
             return false
           const pending = edge?.getData()?.pendingRelation
           const kind: RelationTool = pending ?? edge?.getData()?.kind ?? this.relation
@@ -516,7 +524,7 @@ export class CanvasAdapter {
       }
     })
     this.graph.on('node:dblclick', ({ node }: { node: Node }) => {
-      if (!readOnly && node.getData()?.kind !== 'freehand') onEdit(node.id)
+      if (!readOnly && !['freehand', 'vectorPath'].includes(node.getData()?.kind)) onEdit(node.id)
     })
     this.graph.on('edge:dblclick', ({ edge, view, e }) => {
       if (this.readOnly || this.busy || !onEditEdgeEnd) return
@@ -731,6 +739,7 @@ export class CanvasAdapter {
   }
 
   private displayNode(n: DiagramNode): DiagramNode {
+    if (n.vectorPath) return n
     if (n.ink) return this.themed && n.ink.autoColor ? { ...n, style: { ...n.style, stroke: canvasLine } } : n
     if (!this.themed || n.style.fill !== storedStyle.fill || n.style.stroke !== storedStyle.stroke) return n
     return {
@@ -770,6 +779,36 @@ export class CanvasAdapter {
     }
     if (!['actor', 'usecase', 'boundary'].includes(n.kind)) {
       const parts = this.displayParts(n, node.getData()?.containsItems === true)
+      const effects = n.vectorPath?.effects ?? n.ink?.effects
+      if (effects) {
+        let id = this.paintIds.get(node)
+        if (!id) {
+          id = 'aidraw-paint-' + ++paintId
+          this.paintIds.set(node, id)
+        }
+        const tree = effectTree(parts[0].attrs, effects, id)
+        if (n.ink) {
+          const outline = n.ink.nib || n.ink.brush
+          tree.children?.unshift({
+            tagName: 'path',
+            attrs: {
+              d: bendPath(outline ? String(parts[0].attrs.d) : centerline(inkNodePoints(n)), effects.bend),
+              fill: outline ? 'transparent' : 'none',
+              stroke: 'transparent',
+              strokeWidth: outline ? 10 : Math.max(14, (n.style.strokeWidth ?? 3) * 1.6 + 6),
+              pointerEvents: outline ? 'all' : 'stroke',
+            },
+          })
+        }
+        node.setMarkup([tree])
+        node.setAttrs({}, { overwrite: true })
+        return
+      }
+      if (n.vectorPath) {
+        if (this.paintIds.delete(node)) node.setMarkup([{ tagName: 'path', selector: 'vector' }])
+        node.setAttrs({ vector: { ...parts[0].attrs, pointerEvents: 'visiblePainted' } }, { overwrite: true })
+        return
+      }
       node.setMarkup([
         { tagName: n.ink ? 'path' : 'rect', selector: 'hit' },
         ...(n.lanes || isGroupingFrame(n.kind) ? [{ tagName: 'rect', selector: 'headerHit' }] : []),
@@ -779,13 +818,13 @@ export class CanvasAdapter {
         {
           hit: n.ink
             ? {
-                d: centerline(inkNodePoints(n)),
-                fill: 'none',
+                d: n.ink.nib ? parts[0].attrs.d : centerline(inkNodePoints(n)),
+                fill: n.ink.nib ? 'transparent' : 'none',
                 stroke: 'transparent',
-                strokeWidth: Math.max(14, (n.style.strokeWidth ?? 3) * 1.6 + 6),
+                strokeWidth: n.ink.nib ? 10 : Math.max(14, (n.style.strokeWidth ?? 3) * 1.6 + 6),
                 strokeLinecap: 'round',
                 strokeLinejoin: 'round',
-                pointerEvents: 'stroke',
+                pointerEvents: n.ink.nib ? 'all' : 'stroke',
               }
             : n.lanes || isGroupingFrame(n.kind)
               ? {
@@ -1388,19 +1427,22 @@ export class CanvasAdapter {
           )
           .forEach((cell) => cell.remove())
         let containerLayer = 0
+        let vectorLayer = boundaryCount + 2
+        const inkLayer = vectorLayer + orderedNodes.filter((n) => n.kind === 'vectorPath').length
         for (const n of orderedNodes) {
           const p = worldPosition(n, doc.nodes)
           let node = this.graph.getCellById(n.id) as Node | null
           if (!node)
             node = this.graph.addNode({
               id: n.id,
-              shape: ['actor', 'usecase', 'boundary', 'swimlaneGroup', 'freehand'].includes(n.kind)
+              shape: ['actor', 'usecase', 'boundary', 'swimlaneGroup', 'freehand', 'vectorPath'].includes(n.kind)
                 ? `aidraw-${n.kind}`
                 : 'rect',
               zIndex: n.kind === 'boundary' ? 0 : 2,
               ...((!isContainer(n) || isNestedContainer(n.kind)) &&
               n.kind !== 'fragment' &&
               n.kind !== 'freehand' &&
+              n.kind !== 'vectorPath' &&
               !isTextAnnotation(n.kind) &&
               !this.readOnly
                 ? {
@@ -1423,7 +1465,9 @@ export class CanvasAdapter {
                   ? -1
                   : n.kind === 'boundary' || isNestedContainer(n.kind)
                     ? containerLayer++
-                    : boundaryCount + (n.kind === 'freehand' ? 2 : 1),
+                    : n.kind === 'vectorPath'
+                      ? vectorLayer++
+                      : n.kind === 'freehand' ? inkLayer : boundaryCount + 1,
           )
           node.position(p.x, p.y)
           node.resize(n.width, n.height)
@@ -1500,7 +1544,7 @@ export class CanvasAdapter {
               name: 'manhattan',
               args: {
                 padding: 18,
-                excludeShapes: ['aidraw-boundary', 'aidraw-swimlaneGroup', 'aidraw-freehand'],
+                excludeShapes: ['aidraw-boundary', 'aidraw-swimlaneGroup', 'aidraw-freehand', 'aidraw-vectorPath'],
                 step: 10,
               },
             })

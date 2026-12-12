@@ -109,13 +109,13 @@ function fieldTables(text: string): FieldTable[] {
         .replace(/^\||\|$/gu, '')
         .split(/\t|\|/u)
         .map((v) => v.trim())
-    const header = /^(?:字段名(?:称)?|字段|数据类型|类型|字段含义|字段说明|含义|说明|主键|是否主键|PK)$/iu
+    const header = /^(?:字段名(?:称)?|字段|数据类型|字段类型|类型|字段含义|字段说明|项目名称|项目名|含义|说明|主键|是否主键|PK|编号|长度|必须)$/iu
     let end = i + 1
     const headers: string[] = []
     while (end < lines.length && cells(lines[end]).every((v) => header.test(v)))
       headers.push(...cells(lines[end++]))
     const name = headers.findIndex((h) => /^字段(?:名(?:称)?)?$/u.test(h))
-    const meaning = headers.findIndex((h) => /说明|含义/u.test(h))
+    const meaning = headers.findIndex((h) => /说明|含义|^项目名/u.test(h))
     const key = headers.findIndex((h) => /主键|^PK$/iu.test(h))
     if (name < 0 || meaning < 0 || headers.length < 2) continue
     const rows: Row[] = []
@@ -319,6 +319,72 @@ export function reconcileAttributeDraft(spec: Spec, groups: Group[]) {
     return { ...entity, attributes }
   })
   return { ...spec, entities }
+}
+
+// A key comes from a field dictionary or from a declaration about the drawn table.
+export function sourceErPrimaryKeys(spec: Spec, sources: string[], instructions = ''): Spec {
+  if (/(?:不(?:要)?(?:标注?|加|画)|取消|省略)(?:主键(?:的)?下划线|下划线|主键)/u.test(instructions)) return spec
+  const tables = sources.flatMap(fieldTables)
+  const lines = sources.flatMap((text) => text.split(/[。；;\n]/u)).map((line) => line.trim())
+  const token = '[「“`]?([\\p{L}\\p{N}_]{1,32})[」”`]?'
+  const keyTerm = '(?:主键|primary key|pk)'
+  const isDeclaration = (line: string) => !/例如|假设|未确认|未说明|通常|猜测|疑似|是否是|[？?]/u.test(line)
+  const all = new Set(lines.filter(isDeclaration).flatMap((line) => {
+    const common = new RegExp('^(?:本图)?(?:每张表|各表|所有表)的?\\s*' + token +
+      '\\s*(?:字段)?\\s*(?:均|都)?\\s*(?:为|是)(?:资料明确给出|原文明示|论文明确给出)?的?' + keyTerm + '(?:$|[，,。])', 'iu').exec(line)
+    return common ? [common[1]] : []
+  }).map(normal))
+  return { ...spec, entities: spec.entities.map((entity) => {
+    const owner = normal(entity.name).replace(/(?:数据)?表$/u, '')
+    if (spec.entities.filter((item) => normal(item.name).replace(/(?:数据)?表$/u, '') === owner).length !== 1)
+      return entity
+    const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+    const aliases = [entity.name, owner].map(escape).join('|')
+    const prefix = '^[「“]?(?:' + aliases + ')[」”]?(?:实体|数据表|表)?的?\\s*'
+    const keyFirst = new RegExp(prefix + keyTerm + '\\s*(?:为|是|[:：=])\\s*' + token + '(?:$|[，,。])', 'iu')
+    const fieldFirst = new RegExp(prefix + token + '\\s*(?:字段)?\\s*(?:为|是)' + keyTerm + '(?:$|[，,。])', 'iu')
+    const declarations = new Map(lines.filter(isDeclaration).flatMap((line) => {
+      const field = (keyFirst.exec(line) ?? fieldFirst.exec(line))?.[1]
+      return field ? [[normal(field), field] as const] : []
+    }))
+    const dictionaryRows = tables
+      .filter(({ title }) => normal(title).replace(/(?:数据)?表$/u, '') === owner)
+      .flatMap(({ rows }) => rows.filter(({ primary, codes }) => primary && codes.length === 1))
+    const seen = new Set<string>()
+    const keyByName = (name: string) => dictionaryRows.find(({ codes, meaning }) =>
+      [meaning, ...codes].some((value) => normal(value) === normal(name)),
+    )
+    const attributes = entity.attributes.map((field) => {
+      const key = normal(field.name)
+      const row = keyByName(field.name)
+      if (row) seen.add(normal(row.codes[0]))
+      if (!row && !declarations.has(key) && !(spec.notation === 'crow' && all.has(key))) return field
+      seen.add(key)
+      return { ...field, key: field.key === 'fk' || field.key === 'pk-fk' ? 'pk-fk' as const : 'pk' as const }
+    })
+    // The explicit per-table dictionary can also restore a lost key field. Global wording
+    // only marks an existing field and cannot create a field on an unrelated entity.
+    for (const row of dictionaryRows) declarations.set(normal(row.codes[0]), row.codes[0])
+    for (const [key, name] of declarations)
+      if (!seen.has(key) && attributes.length < 40)
+        attributes.unshift({ name, key: 'pk' })
+    return { ...entity, attributes }
+  }) }
+}
+
+// A relation label does not by itself declare an attribute with the same name.
+export function sourceErRelationshipAttributes(spec: Spec, sources: string[]): Spec {
+  if (spec.notation !== 'chen') return spec
+  const owners = sources.flatMap(attributeOwners)
+  return { ...spec, relationships: spec.relationships.map((relation) => ({
+    ...relation,
+    attributes: relation.attributes.filter((field) =>
+      normal(field.name) !== normal(relation.name) || !!field.dataType ||
+      (!!field.key && field.key !== 'none') ||
+      owners.some(({ name, terms }) => normal(name) === normal(relation.name) &&
+        terms.some((term) => normal(term) === normal(field.name))),
+    ),
+  })) }
 }
 
 export function inspectAttributeGroups(doc: Diagram, groups: Group[]) {

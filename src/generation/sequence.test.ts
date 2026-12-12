@@ -5,8 +5,9 @@ import { EditorEngine } from '../core/editor'
 import { messageBottom, messageRange } from '../core/constraints'
 import { decodeDocument } from '../core/migrations'
 import { specialRoute } from '../core/uml'
+import { thesisFigureFontWarning } from '../export/paper-export'
 import { renderSvg } from '../export/export'
-import { compileSequence } from './sequence-compile'
+import { compileAiSequence, compileSequence } from './sequence-compile'
 import { sequenceSample } from './sequence-sample'
 import { validateSequenceSpec, type SequenceMessage } from './sequence-spec'
 
@@ -115,4 +116,18 @@ describe('sequence structured draft', () => {
     expect(engine.getSnapshot().document.edges).toEqual(document.edges)
     expect(engine.getSnapshot().document.nodes).toEqual(document.nodes)
   })
+})
+
+
+it('fits a detailed generated sequence into the thesis page without removing its messages', () => {
+  const lifelines = Array.from({ length: 6 }, (_, index) => ({ id: 'line-' + index, name: '业务对象' + index }))
+  const steps = Array.from({ length: 34 }, (_, i) => ({
+    type: 'message', kind: 'sync', source: lifelines[i % 5].id, target: lifelines[i % 5 + 1].id,
+    label: '处理任务并记录结果' + i,
+  }))
+  const spec = { specVersion: 1, diagramType: 'sequence', title: '任务处理时序图', lifelines, steps }
+  const { document } = compileAiSequence(spec)
+  expect(thesisFigureFontWarning(compileSequence(spec).document)).toContain('低于 6 pt')
+  expect(thesisFigureFontWarning(document)).toBeUndefined()
+  expect(document.edges.map(({ label }) => label)).toEqual(steps.map(({ label }) => label))
 })

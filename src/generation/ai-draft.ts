@@ -1,8 +1,9 @@
 import { validateActivity } from './activity-spec'
 import { diagnosticValue, DraftValidationError, own } from './ai-diagnostic'
+import { deduplicateClassDraft } from './class-source'
 import { validateClassSpec } from './class-spec'
 import type { Candidate } from './compile'
-import { compileSequence } from './sequence-compile'
+import { compileAiSequence } from './sequence-compile'
 import { validateSequenceSpec } from './sequence-spec'
 import { validateSpec } from './spec'
 import {
@@ -63,7 +64,7 @@ const compilers = {
   activity: compileAiActivity,
   class: compileAiClass,
   state: compileAiState,
-  sequence: compileSequence,
+  sequence: compileAiSequence,
   component: compileAiComponent,
   deployment: compileAiDeployment,
   package: compileAiPackage,
@@ -87,11 +88,13 @@ export function compileAiDraft(kind: AiDiagramKind, spec: unknown, options?: { r
   if (routes.overlap > 0) warnings.push('部分连线共用一段路径，可在画布上调整折点。')
   if (routes.closeParallel >= 24) warnings.push('部分平行线间距较小，请核对对应分支。')
   if (routes.crossings > 0) {
-    const detail = kind === 'er' ? '请核对联系两端。' : '请核对分支去向。'
+    const detail = kind === 'er' || kind === 'class' ? '请核对关系两端。' : '请核对分支去向。'
     warnings.push(`有 ${routes.crossings} 处线间交叉，${detail}`)
   }
   if (kind === 'class') {
-    const associations = candidate.document.edges.filter((edge) => edge.kind === 'association')
+    const associations = document.edges.filter((edge) =>
+      edge.kind === 'association' && !edge.label && !edge.sourceRole && !edge.targetRole,
+    )
     const pairs = associations.map(({ source, target }) => JSON.stringify([source, target].sort()))
     if (new Set(pairs).size !== pairs.length)
       warnings.push('有同一对类之间的多条关联，请核对是否表达不同业务。')
@@ -154,27 +157,8 @@ export function validateAiDraft(kind: AiDiagramKind, input: unknown) {
         ),
       }
     }
-    case 'class': {
-      const spec = validateClassSpec(input)
-      const relations = unique(spec.relations, (edge) => {
-        const {
-          kind,
-          source,
-          target,
-          sourceRole,
-          targetRole,
-          sourceMultiplicity,
-          targetMultiplicity,
-          wholeEnd,
-          label,
-        } = edge
-        const left = [source, sourceRole, sourceMultiplicity]
-        const right = [target, targetRole, targetMultiplicity]
-        const ends = kind === 'association' && source > target ? [right, left] : [left, right]
-        return JSON.stringify([kind, ends, wholeEnd, label || ''])
-      })
-      return { ...spec, relations }
-    }
+    case 'class':
+      return deduplicateClassDraft(validateClassSpec(input))
     case 'state': {
       const parsed = stateSpecSchema.safeParse(input)
       if (!parsed.success) return validateStateSpec(input)

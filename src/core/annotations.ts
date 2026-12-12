@@ -5,21 +5,27 @@ import { communicationCaption } from './communication'
 
 // Distances and offsets have the same meaning in X6 and standalone SVG.
 export function edgePathLengths(points: Point[]) {
-  const lengths = points
-    .slice(1)
-    .map((p, i) => Math.hypot(p.x - points[i].x, p.y - points[i].y))
-    .filter((value) => value > 0)
+  const legs = points.slice(1).map((point, i) => {
+    const dx = point.x - points[i].x, dy = point.y - points[i].y
+    return { dx, dy, length: Math.hypot(dx, dy) }
+  }).filter(({ length }) => length > 0)
+  const beforeTarget = legs.at(-2)
   return {
-    length: lengths.reduce((sum, value) => sum + value, 0),
-    source: lengths[0] ?? 0,
-    target: lengths.at(-1) ?? 0,
+    length: legs.reduce((sum, { length }) => sum + length, 0),
+    source: legs[0]?.length ?? 0,
+    target: legs.at(-1)?.length ?? 0,
+    sourceLeg: legs[0],
+    targetLeg: legs.at(-1),
+    sourceCorner: legs[1],
+    targetCorner: beforeTarget && { dx: -beforeTarget.dx, dy: -beforeTarget.dy },
   }
 }
 
 export function edgeAnnotations(
   edge: DiagramEdge,
   length = 0,
-  ends?: { source: number; target: number },
+  ends?: Pick<ReturnType<typeof edgePathLengths>, 'source' | 'target'> &
+    Partial<Pick<ReturnType<typeof edgePathLengths>, 'sourceLeg' | 'targetLeg' | 'sourceCorner' | 'targetCorner'>>,
   vector?: Point,
   paperClearance = false,
 ) {
@@ -51,37 +57,42 @@ export function edgeAnnotations(
         ]
       : []),
     ...(['source', 'target'] as const).flatMap((end) => {
-      const position = (text: string) => {
-        const width = Math.max(
-          ...wrapLabel(text, 90, size).map((line) =>
-            Array.from(line).reduce((sum, ch) => sum + (/[\u0000-\u00ff]/.test(ch) ? size * 0.58 : size), 0),
-          ),
-        )
-        // Chen connectors are often diagonal. Leave room for the normal offset and the text box.
-        const markerSpace = edge.kind === 'erParticipation' ? 36 : edge.kind === 'erForeignKey' ? 24 : 10
-        const padding = length > 0 ? Math.min(0.45, (width / 2 + markerSpace) / length) : 0.08
-        // A fixed fraction on a long bent route can send its multiplicity around the corner.
-        const offset =
-          ends && length > 0
-            ? Math.min(padding, Math.max(1, ends[end] - 5) / length)
-            : Math.max(0.08, padding)
-        return end === 'source' ? offset : 1 - offset
+      const leg = ends?.[`${end}Leg`]
+      const classRelation = ['association', 'aggregation', 'composition'].includes(edge.kind)
+      const role = edge[`${end}Role`]
+      const multiplicity = edge[`${end}Multiplicity`]
+      const position = (text: string, side: number) => {
+        const lines = wrapLabel(text, 90, size)
+        const width = Math.max(...lines.map((line) =>
+          Array.from(line).reduce((sum, ch) => sum + (/^[\u0000-\u00ff]$/.test(ch) ? size * 0.58 : size), 0),
+        ))
+        const height = size + (lines.length - 1) * size * 17 / 12
+        const normalClearance = classRelation && leg
+          ? (Math.abs(leg.dy) * width + Math.abs(leg.dx) * height) / (2 * leg.length) + 5
+          : endGap
+        const markerSpace = edge.kind === 'erParticipation' ? 36 : edge.kind === 'erForeignKey' ? 24 :
+          edge.wholeEnd === end ? 15 : 10
+        const along = classRelation && leg
+          ? (Math.abs(leg.dx) * width + Math.abs(leg.dy) * height) / (2 * leg.length)
+          : width / 2
+        const padding = length > 0 ? Math.min(0.42, (along + markerSpace) / length) : 0.08
+        // Keep labels beside the first or last segment, even when the entire path is long.
+        const distance = ends && length > 0
+          ? Math.min(padding, Math.max(1, ends[end] - 5) / length)
+          : Math.max(0.08, padding)
+        const corner = ends?.[`${end}Corner`]
+        // If a single end label reaches the bend, put it on the open side of the line.
+        const turnsTowardLabel = classRelation && leg && corner && !(role && multiplicity) &&
+          distance * length + along + 2 >= leg.length && side * (leg.dx * corner.dy - leg.dy * corner.dx) > 0
+        return {
+          distance: end === 'source' ? distance : 1 - distance,
+          offset: (turnsTowardLabel ? -side : side) * Math.max(endGap, normalClearance),
+          width: 90,
+        }
       }
       return [
-        ...(edge[`${end}Role`]
-          ? [{ field: `${end}Role` as const, text: edge[`${end}Role`]!, distance: position(edge[`${end}Role`]!), offset: -endGap, width: 90 }]
-          : []),
-        ...(edge[`${end}Multiplicity`]
-          ? [
-              {
-                field: `${end}Multiplicity` as const,
-                text: edge[`${end}Multiplicity`]!,
-                distance: position(edge[`${end}Multiplicity`]!),
-                offset: endGap,
-                width: 90,
-              },
-            ]
-          : []),
+        ...(role ? [{ field: `${end}Role` as const, text: role, ...position(role, -1) }] : []),
+        ...(multiplicity ? [{ field: `${end}Multiplicity` as const, text: multiplicity, ...position(multiplicity, 1) }] : []),
       ]
     }),
   ]

@@ -801,6 +801,22 @@ export function UmlEdgeProperties({
               {field('起点多重性', 'sourceMultiplicity')}
               {field('终点角色', 'targetRole')}
               {field('终点多重性', 'targetMultiplicity')}
+              {edge.kind === 'association' && (
+                <label className="select-label">
+                  可导航端
+                  <select
+                    value={edge.navigability ?? ''}
+                    onChange={(event) => run(() => update({
+                      navigability: (event.target.value || undefined) as DiagramEdge['navigability'],
+                    }))}
+                  >
+                    <option value="">未标明</option>
+                    <option value="source">起点</option>
+                    <option value="target">终点</option>
+                    <option value="both">两端</option>
+                  </select>
+                </label>
+              )}
               {['aggregation', 'composition'].includes(edge.kind) && (
                 <label className="select-label">
                   整体端

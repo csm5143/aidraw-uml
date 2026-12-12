@@ -234,6 +234,25 @@ export function improvePaper(doc: Diagram, paths: Record<string, string>, settin
 
 type PaperDrawing = ReturnType<typeof renderSvg>
 
+function polylineCaptionPositions(route: ExportLayout['routes'][number], label: ExportText, size: number) {
+  const scale = size / label.fontSize
+  const spans = route.points.slice(1).map((b, index) => {
+    const a = route.points[index]
+    return { length: Math.hypot(b.x - a.x, b.y - a.y), x: Math.abs(b.x - a.x), y: Math.abs(b.y - a.y) }
+  })
+  const total = spans.reduce((sum, span) => sum + span.length, 0)
+  let start = 0
+  return spans.flatMap(({ length, x, y }) => {
+    const from = start
+    start += length
+    if (length < 12) return []
+    const clearance = (x * label.box.height + y * label.box.width) * scale / (2 * length) + 7
+    return [0.5, 0.7, 0.84, 0.35, 0.2].flatMap((at) => [0, 10, 22, 36].flatMap((extra) =>
+      [-1, 1].map((side) => ({ distance: (from + at * length) / total, offset: side * (clearance + extra) })),
+    ))
+  })
+}
+
 export function reviewThesisFigure(doc: Diagram, adjust = true) {
   if (!doc.nodes.length && !doc.edges.length) return { document: doc }
   const drawing = renderSvg(doc, {}, { collectLayout: true, paperWidthMm: thesisFigureFit.widthMm })
@@ -336,15 +355,29 @@ function adjustPaper(
       const edge = candidate.edges[edgeIndex]
       const { distance, offset } = edge.labelPosition
       const hasCaption = !!edgeCaption(edge).trim() && edge.messageY === undefined
+      const captionRoute = (['flowchart', 'usecase', 'class', 'er'].includes(doc.diagramType)) && previous.length &&
+        current.layout!.routes.find(({ cell }) => cell === id)
       let best: { edge: typeof edge; drawing: typeof current; size: number; hits: number } | undefined
-      for (const size of trialSizes(Math.max(original, target), original)) {
+      const sizes = trialSizes(Math.max(original, target), original)
+      if (captionRoute && generation) {
+        const page = paperSettings(current.width, current.height, settings)
+        const floor = Math.max(target, Math.ceil(minimumFont(current.layout!, current.width, page) / paperScale(current) - 0.00001))
+        if (floor < original) sizes.push(...trialSizes(floor, original).filter((value) => value < original && value >= floor))
+      }
+      for (const size of sizes) {
         const positions = [{ distance, offset }]
         if (hasCaption) {
           const side = offset <= 0 ? -1 : 1
           const raise = Math.max(Math.abs(offset), size * 0.65 + 6)
+          const clearance = doc.diagramType === 'flowchart'
+            ? Math.ceil(Math.max(...labels.map(({ box }) => box.width)) * size / original / 2) + 6
+            : raise
+          const offsets = clearance > raise ? [raise, clearance] : [raise]
           for (const at of [distance, 0.35, 0.65, 0.25, 0.75]) {
-            positions.push({ distance: at, offset: side * raise }, { distance: at, offset: -side * raise })
+            for (const gap of offsets)
+              positions.push({ distance: at, offset: side * gap }, { distance: at, offset: -side * gap })
           }
+          if (captionRoute && labels.length === 1) positions.push(...polylineCaptionPositions(captionRoute, labels[0], size))
         }
         for (const labelPosition of positions) {
           if (size === original && labelPosition.distance === distance && labelPosition.offset === offset)

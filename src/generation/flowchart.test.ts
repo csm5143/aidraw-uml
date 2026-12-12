@@ -5,11 +5,12 @@ import { inspectFlowchart } from '../core/flowchart'
 import { emptyDiagram } from '../core/model'
 import { relationVisual } from '../core/uml'
 import { renderSvg } from '../export/export'
+import { reviewThesisFigure } from '../export/paper-export'
 import { diagramPaletteShapes } from '../ui/diagram-palette'
 import { wantsCollection } from './ai-collection'
 import { applyLocalEdit, buildLocalEdit } from './ai-local-edit'
 import { inspectAiRoutes } from './ai-route-checks'
-import { compileFlowchart, validateFlowchart } from './flowchart'
+import { compileFlowchart, refineFlowchartMenuRoutes, validateFlowchart } from './flowchart'
 
 const application = {
   title: '资料申请',
@@ -80,6 +81,58 @@ describe('普通流程图', () => {
         ),
       }),
     ).not.toThrow()
+  })
+
+  it('收紧长主线的留白，让流程节点字号在论文版心内达标', () => {
+    const count = 16
+    const nodes = Array.from({ length: count }, (_, index) => ({
+      id: `step-${index}`,
+      kind: index === 0 ? 'flowStart' : index === count - 1 ? 'flowEnd' : 'rectangle',
+      name: index === 0 ? '开始' : index === count - 1 ? '结束' : `处理第 ${index} 项资料`,
+    }))
+    const links = nodes.slice(1).map(({ id }, index) => ({ source: nodes[index].id, target: id }))
+    const { document } = compileFlowchart({ title: '资料流程', nodes, links })
+    expect(document.edges).toHaveLength(links.length)
+    expect(inspectAiRoutes(document)).toEqual([])
+    expect(reviewThesisFigure(document, false).warning).toBeUndefined()
+  })
+
+  it('保持菜单的纵向主线，并保留分支及其中间入口', () => {
+    const actions = ['编辑资料', '查阅明细', '导出文件', '选择范围', '显示已选信息', '查看结果']
+    const spec = {
+      title: '操作菜单',
+      nodes: [
+        { id: 'start', kind: 'flowStart', name: '开始' },
+        { id: 'menu', kind: 'flowDiamond', name: '选择操作' },
+        ...actions.map((name, index) => ({ id: `a${index}`, kind: 'rectangle', name })),
+        { id: 'end', kind: 'flowEnd', name: '结束' },
+      ],
+      links: [
+        { source: 'start', target: 'menu', label: undefined },
+        ...[0, 1, 2, 3, 5].map((i) => ({ source: 'menu', target: `a${i}`, label: actions[i] })),
+        { source: 'a3', target: 'a4', label: undefined },
+        { source: 'a4', target: 'a5', label: undefined },
+        ...[0, 1, 2, 5].map((i) => ({ source: `a${i}`, target: 'end', label: undefined })),
+      ],
+    }
+    const { document } = compileFlowchart(spec)
+    const ids = new Map(document.nodes.map(({ id, label }) => [label, id]))
+    const [start, menu] = document.nodes
+    expect(start.x + start.width / 2).toBeCloseTo(menu.x + menu.width / 2, 0)
+    expect(start.y).toBeLessThan(menu.y)
+    const refined = refineFlowchartMenuRoutes(document) ?? document
+    expect(refined.nodes.map(({ id, x }) => [id, x])).toEqual(document.nodes.map(({ id, x }) => [id, x]))
+    expect(document.edges.map(({ source, target, label }) => [source, target, label])).toEqual(
+      expect.arrayContaining(
+        spec.links.map(({ source, target, label }) => [
+          ids.get(spec.nodes.find(({ id }) => id === source)!.name),
+          ids.get(spec.nodes.find(({ id }) => id === target)!.name),
+          label,
+        ]),
+      ),
+    )
+    expect(document.edges).toHaveLength(spec.links.length)
+    expect(inspectFlowchart(document)).toEqual([])
   })
 
   it('从空白画布的流程图形库起稿并保留流程箭头语义', () => {

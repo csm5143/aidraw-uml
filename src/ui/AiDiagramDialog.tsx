@@ -22,6 +22,7 @@ import {
   PanelTopClose,
   PanelTopOpen,
   Paperclip,
+  PenTool,
   Plus,
   Sparkles,
   Trash2,
@@ -35,12 +36,12 @@ import {
   AI_CROSS_DIAGRAM_LIMIT,
   aiChatAnswerSchema,
   aiRouteDecisionSchema,
+  drawingRouteSchema,
   crossDiagramIntent,
   type AiAttachment,
   type AiChatRequest,
 } from '../generation/ai-chat'
 import {
-  automaticDeliveryFindings,
   compileCrossDiagramReview,
   collectionRuleChange,
   describeCrossDiagramReview,
@@ -49,9 +50,11 @@ import {
   type CrossDiagramRow,
 } from '../generation/ai-cross-review'
 import { compileAiDraft } from '../generation/ai-draft'
-import { deliveryQuestion, deliveryReplyIntent, filledCandidate, finishBackgroundDelivery, prepareFirstDraft, releaseFirstPreview } from '../generation/ai-delivery'
-import { selectAiHistory } from '../generation/ai-chat-context'
-import { aiMemorySchema, explicitRuleText, filterRuleHistory, planMemoryBatch, remapMemoryScope, remapRuleScope, type AiMemoryEntry, type RuleRevision } from '../generation/ai-memory'
+import { filterElementReferences, resolveRecentElement } from '../generation/ai-element-reference'
+import { backgroundDeliveryScope, collectionTaskPrompt, deliveryQuestion, deliveryReplyIntent, filledCandidate, finishBackgroundDelivery, generateCollectionTask, groundBackgroundDelivery, prepareFirstDraft, releaseFirstPreview } from '../generation/ai-delivery'
+import { collectTaskHistory, recallAiRules, recallAiTemporaryMaterial, selectAiHistory } from '../generation/ai-chat-context'
+import { projectTemporaryBrief, retainedMaterialText, temporaryRoutingText } from '../generation/ai-temporary-material'
+import { aiMemorySchema, explicitRuleText, filterRetiredMemory, filterRuleHistory, planMemoryBatch, remapMemoryScope, remapRuleScope, restoreMemoryScopes, withoutExpiredMemory, type AiMemoryEntry, type RuleRevision } from '../generation/ai-memory'
 import { aiFailureSchema, type AiFailure } from '../generation/ai-diagnostic'
 import { asksForCritique, selectionOf, wantsSelectionCritique, type CritiqueRecord } from '../generation/ai-critique'
 import { inspectCourseworkCoverage, previewCourseworkFill, reconcileCourseworkRequirements } from '../generation/coursework-coverage'
@@ -79,6 +82,7 @@ import {
   applyLocalEdit,
   assertLocalEditBase,
   buildLocalEdit,
+  describeChanges,
   localEditBaseError,
   localCanvasSchema,
   localOperationsSchema,
@@ -104,20 +108,27 @@ import { shouldSendChat, type SendShortcut } from '../persistence/preferences'
 import {
   awaitsCollectionReply,
   collectionSupplement,
-  collectionCoverageIssues,
   collectionDeliveryStatus,
+  collectionGenerationTargets,
   collectionReplyTarget,
   wantsCollection,
   withCollectionReply,
   type AiCollectionBatch,
   type AiCollectionTask,
 } from '../generation/ai-collection'
+import { startsDrawingRequest } from '../generation/ai-diagram-intent'
+import { describeSceneChecks } from '../generation/collection-scene'
 import { AiCollectionReview } from './AiCollectionReview'
 import { savedDraftCheckWarnings } from '../generation/draft-checks'
 import { DfdFlowReview, DfdFlowReviewArchive } from './DfdFlowReview'
 import { DiagramCritique } from './DiagramCritique'
 import { DiagramSplit } from './DiagramSplit'
 import { AiRulesPanel, type RuleRow } from './AiRulesPanel'
+import { readVectorFill, vectorCandidate, wantsVectorFill } from '../generation/vector-edit'
+import { mapVectorRegions } from '../generation/vector-regions'
+import { avatarAnswer } from '../generation/avatar-spec'
+import { freeArtAnswer } from '../generation/free-art'
+import { artworkDiscussion, asksPreviewPathCount, illustrationIntent, freeArtPrefix } from '../generation/free-art-intent'
 
 const noSubscription = () => () => {}
 const floatingInset = 8
@@ -125,7 +136,7 @@ const floatingMinWidth = 340
 const floatingMinHeight = 380
 type FloatingBounds = { x: number; y: number; width: number; height: number }
 const automaticDeliveryPrompt =
-  '对照原始材料核对整套图。已定位的实质遗漏或冲突，请在同一条 change 结果里给出可预览的 operations，并在 evidence 中逐字引用材料。仅在事实或目标不明确时标记 review，符合题面的图标记 keep。'
+  '对照原始材料核对整套图，每张图只核对其各自场景及明确的共享规则。已定位的实质遗漏或冲突，请在同一条 change 结果里给出可预览的 operations，并在 evidence 中逐字引用材料。仅在事实或目标不明确时标记 review，符合题面的图标记 keep。'
 type AutomaticDelivery = {
   chatId: string
   batch: AiCollectionBatch
@@ -284,7 +295,7 @@ export function AiDiagramDialog({
   const {
     turns,
     references,
-    brief,
+    brief: storedBrief,
     rules,
     diagramIds,
     previewTurnId,
@@ -296,9 +307,12 @@ export function AiDiagramDialog({
   } = conversation
   const retiredRules = conversation.ruleRevisions ?? []
   const effectiveTurns = filterRuleHistory(turns, retiredRules)
+  const brief = projectTemporaryBrief(storedBrief, turns)
+  const savedMemory = restoreMemoryScopes(aiMemorySchema.safeParse(conversation.memory).data, turns)
+  const currentMemory = withoutExpiredMemory(filterRetiredMemory(savedMemory, retiredRules), turns)
   const effectiveRules = [...new Set([
     ...rules,
-    ...(conversation.memory?.entries.filter((entry) => entry.confirmed && entry.kind === 'rule' && !entry.scopeId).map(({ text }) => text) ?? []),
+    ...(currentMemory?.entries.filter((entry) => entry.confirmed && entry.kind === 'rule' && !entry.scopeId).map(({ text }) => text) ?? []),
   ])].slice(-12)
   const withRetiredRules = retiredRules.length ? { retiredRules: retiredRules.slice(-32) } : {}
   const [runningCollection, setRunningCollection] = useState<number>()
@@ -771,14 +785,7 @@ export function AiDiagramDialog({
     if (!writable || !chat.collectionBatch || pending.current || savePending.current) return
     let batch: AiCollectionBatch = chat.collectionBatch
     let updatedChat = chat
-    const targets = batch.tasks.flatMap((task, i) =>
-      !task.diagramId &&
-      !task.candidate &&
-      !awaitsCollectionReply(task) &&
-      (only === undefined ? !task.error : i === only)
-        ? [i]
-        : [],
-    )
+    const targets = collectionGenerationTargets(batch.tasks, only)
     if (!targets.length) return
     const controller = new AbortController()
     pending.current = controller
@@ -796,14 +803,14 @@ export function AiDiagramDialog({
         setRunningCollection(index)
         let result: AiCollectionTask = { ...task, error: undefined, needsInfo: undefined }
         try {
-          const answer = await requestCollection(
+          result = await generateCollectionTask(task, (feedback) => requestCollection(
             {
               mode: 'chat',
               collectionMode: task.kind,
               ...(task.draftChecks?.length && { draftChecks: task.draftChecks }),
               ...(task.kind === 'activity' && task.activityExits?.length && { activityExits: task.activityExits }),
               ...withRetiredRules,
-              prompt: `画「${task.title}」。\n${task.requirements}`,
+              prompt: collectionTaskPrompt(task, feedback),
               coursework: {
                 brief: batch.source?.brief || batch.facts || undefined,
                 rules: [...effectiveRules, ...(batch.rules ?? [])].slice(-12),
@@ -815,29 +822,8 @@ export function AiDiagramDialog({
               collectionReplies: task.supplement?.replies,
             },
             controller.signal,
-            true,
-          )
-          if (answer.action === 'question') {
-            const waiting = { ...result, needsInfo: answer.message }
-            if (!awaitsCollectionReply(waiting)) throw Error('模型未说明还缺什么资料，请重试这张图。')
-            result = waiting
-          } else if (answer.action !== 'generate' || answer.diagramType !== task.kind)
-            throw Error('AI 没有返回这张图的草稿。')
-          else {
-            const candidate = prepareFirstDraft(compileAiDraft(answer.diagramType, answer.spec, { repairLayout: true, deferPaperReview: true }), answer.coverageRequirements, answer.draftChecks)
-            candidate.document.title = task.title
-            result = {
-              ...result,
-              preparingPreview: true,
-              draftChecks: answer.draftChecks,
-              coverageWarnings: answer.coverageWarnings,
-              coverageRequirements: answer.coverageRequirements,
-              candidate: {
-                ...candidate,
-                warnings: [...candidate.warnings, ...(answer.coverageWarnings ?? [])],
-              },
-            }
-          }
+            !feedback,
+          ), controller.signal)
         } catch (e) {
           result.error = collectionMessage(e)
         }
@@ -956,12 +942,14 @@ export function AiDiagramDialog({
     files: AiAttachment[],
     signal: AbortSignal,
     rule?: string,
+    reviewTasks = batch.tasks,
+    reviewBrief?: string,
   ) {
-    const original = batch.source?.brief ?? turns.findLast((turn) => turn.role === 'user' && turn.id < batch.turnId)?.text
+    const original = reviewBrief ?? batch.source?.brief ?? turns.findLast((turn) => turn.role === 'user' && turn.id < batch.turnId)?.text
     const context = [...new Set([original, batch.source ? undefined : brief, batch.facts].filter(Boolean))]
       .join('\n\n')
       .slice(0, AI_PROMPT_LIMIT)
-    const tasks = batch.tasks.filter(
+    const tasks = reviewTasks.filter(
       (task) => task.candidate || documents.some(({ id }) => id === task.diagramId),
     )
     const canvases = await Promise.all(
@@ -1018,9 +1006,8 @@ export function AiDiagramDialog({
       ...effectiveRules,
       ...(batch.rules ?? []),
       ...files.flatMap((file) => (file.type === 'text' ? [file.text] : [])),
-      ...Object.values(supplementalEvidence),
     ]
-    return { answer, rows, purpose: crossDiagram.purpose, evidenceSources }
+    return { answer, rows, purpose: crossDiagram.purpose, evidenceSources, supplementalEvidence }
   }
 
   async function reviewCollection(description: string, intent: 'check' | 'edit', rule?: string) {
@@ -1120,22 +1107,34 @@ export function AiDiagramDialog({
     automaticDelivery.current = controller
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(16000)])
     const files = batch.source?.attachments ?? references.slice(-AI_ATTACHMENT_COUNT)
-    const suspects = batch.tasks.flatMap((task) => collectionCoverageIssues(task).slice(0, 3)
-      .map((issue) => `${task.title} · ${issue}`))
-    const description = suspects.length
-      ? automaticDeliveryPrompt + '\n先核实下列本机发现的线索，并从材料确认是否适用于这张图。\n' + suspects.join('\n')
-      : automaticDeliveryPrompt
-    void requestBatchReview(batch, description, 'edit', files, signal)
-      .then(({ answer, rows, evidenceSources }) => {
+    const scope = backgroundDeliveryScope(batch, files, effectiveRules)
+    const suspects = scope.findings.flatMap(({ task, issues }) => issues.slice(0, 3)
+      .map((issue) => task.title + ' · ' + issue))
+    const scopes = scope.tasks.flatMap(({ title, sceneChecks }) => {
+      const checks = describeSceneChecks(sceneChecks).slice(0, 3)
+      return checks.length ? ['「' + title + '」：' + checks.join('；')] : []
+    })
+    const description = [
+      scope.focused
+        ? '这次只核对输入图上的下列线索，不审查其他问题。先根据原文确认线索描述的具体行为，再检查图上是否已表达。只有原文明确要求该行为且现图与之不符，才返回 change，同一行给出 operations 和一段直接支持修改的原句 evidence。没有找到支持这项改动的原句时返回 keep。有明确要求但业务事实需要用户决定时才返回 review 并说明疑问。'
+        : automaticDeliveryPrompt,
+      scope.focused && '各图任务要求：\n' + scope.tasks.map(({ title, requirements }) =>
+        '「' + title + '」：' + requirements.slice(0, Math.floor(3400 / scope.tasks.length))).join('\n'),
+      scopes.length && '各图场景要求：\n' + scopes.join('\n'),
+      suspects.length && '请从原材料核实这些线索是否适用于对应图纸。\n' + suspects.join('\n'),
+    ].filter(Boolean).join('\n')
+    void requestBatchReview(batch, description.slice(0, AI_PROMPT_LIMIT), 'edit', scope.files, signal, undefined,
+      scope.tasks, scope.brief)
+      .then(({ answer, rows, evidenceSources, supplementalEvidence }) => {
         if (controller.signal.aborted) return
-        if (answer.action !== 'crossReview' || rows.length !== batch.tasks.length) {
+        if (answer.action !== 'crossReview' || rows.length !== scope.tasks.length) {
           setDeliveryResult({ chatId, batch, question: answer.action === 'question' ? answer.message : undefined })
           return
         }
         setDeliveryResult({
           chatId,
           batch,
-          rows: automaticDeliveryFindings(rows, evidenceSources),
+          rows: groundBackgroundDelivery(rows, evidenceSources, supplementalEvidence, scope.rowEvidence),
         })
       })
       .catch(() => {
@@ -1331,6 +1330,16 @@ export function AiDiagramDialog({
     }
   }
 
+  // Use the same decision for the send path and the disclosure above the input.
+  const illustrationFor = (text: string) => illustrationIntent(text, {
+    freeCanvas: (activeDocument ?? currentDocument)?.diagramType === 'free',
+    preview: !review ? undefined : review.mode !== 'generate' ? 'other' :
+      review.freeArt ? 'art' : review.avatar ? 'avatar' : 'other',
+    selection: !!selection?.length,
+    blocked: !!(attachments.length || supplying || targetChoices || dfdReview || crossPending),
+    continuing: !!(turns.at(-1)?.question || collectionBatch?.decisions?.length || turns.at(-1)?.collectionQuestion),
+  })
+
   const submit = async (
     event?: FormEvent, retry = false, chosen?: ChatDiagram,
     splitSource?: { prompt: string; boundary: DfdContext },
@@ -1346,11 +1355,14 @@ export function AiDiagramDialog({
     const ordinal = index !== undefined ? targetChoices?.diagrams[index] : undefined
     if (ordinal) chosen = ordinal
     const description = splitSource?.prompt ?? (chosen && targetChoices ? targetChoices.prompt : entered)
-    const imageRedraw = !chosen && !splitSource && asksToRedrawImage(description) &&
+    const routingText = temporaryRoutingText(description)
+    const explicitArt = description.startsWith(freeArtPrefix)
+    const imageRedraw = !explicitArt && !chosen && !splitSource && asksToRedrawImage(routingText) &&
       [...references, ...attachments].some(({ type }) => type === 'image')
     const coreScope = /(?:^|\n)本轮只画的核心范围[：:]\s*([^\r\n]+)$/u.exec(description)?.[1]?.trim()
     if (
       (!description && !attachments.length) ||
+      description === freeArtPrefix ||
       historyLoading ||
       pending.current ||
       savePending.current ||
@@ -1380,6 +1392,53 @@ export function AiDiagramDialog({
     }
     setFailedTurn(undefined)
     setAttachmentError('')
+    if (explicitArt && attachments.length) {
+      setAttachmentError('自由绘图使用文字描述。请移除附件，或删除开头的「自由绘图」前缀后按图生成。')
+      return
+    }
+    const avatarBase = review?.mode === 'generate' ? review.avatar : undefined
+    const artBase = review?.mode === 'generate' ? review.freeArt : undefined
+    if (review && (artBase || avatarBase) && !chosen && !splitSource && !attachments.length && asksPreviewPathCount(description)) {
+      const { id: scopeId, nodes } = review.candidate.document
+      const count = nodes.filter(node => node.vectorPath).length
+      recordConversation({ ...conversation, turns: [...turns,
+        { id: turnId.current++, role: 'user', text: description, scopeId },
+        { id: turnId.current++, role: 'assistant', text: `当前预览有 ${count} 条可编辑的矢量路径。`, scopeId },
+      ] })
+      setPrompt('')
+      setError('')
+      return
+    }
+    const route = chosen || splitSource || imageRedraw ? undefined : illustrationFor(routingText)
+    let art = route === 'revise' || route === 'create' ? route : undefined
+    if (route === 'classify') {
+      const controller = new AbortController()
+      pending.current = controller
+      setRequesting(true)
+      setError('')
+      try {
+        const response = await fetch(AI_DIAGRAM_PATH, {
+          method: 'POST', headers: { 'content-type': 'application/json' }, signal: controller.signal,
+          body: chatRequestBody({
+            mode: 'chat', prompt: routingText, history: [], attachments: [], routing: { drawing: true },
+          }),
+        })
+        if (response.ok && drawingRouteSchema.parse(await response.json()).intent === 'illustration') art = 'create'
+      } catch {
+        // Uncertain intent stays with the ordinary conversation.
+      } finally {
+        if (pending.current === controller) {
+          pending.current = null
+          setRequesting(false)
+        }
+      }
+      if (controller.signal.aborted) return
+    }
+    const avatarRevision = route === 'reviseAvatar'
+    const avatarCreation = route === 'avatar'
+    const illustrationCreation = art === 'create' || avatarCreation
+    const illustrationRevision = art === 'revise' || avatarRevision
+    const explicitCreation = illustrationCreation || startsDrawingRequest(routingText)
     const decision = collectionBatch?.decisions?.[0]
     const lastQuestion = decision ? turns.findLast(t => t.deliveryCollectionId === collectionBatch?.id && t.text.endsWith(decision.question)) : undefined
     const namedDifferentDrawing = decision?.diagramId && collectionBatch?.tasks.some(task => {
@@ -1387,16 +1446,16 @@ export function AiDiagramDialog({
       const number = task.title.match(/^图\s*\d+(?:[.．-]\d+)+/u)?.[0]
       return description.includes(task.title) || (number && description.match(/图\s*\d+(?:[.．-]\d+)+/gu)?.includes(number))
     })
-    if (decision && collectionBatch && lastQuestion && !turns.some(t => t.id > lastQuestion.id && t.role === 'user') &&
-        !namedDifferentDrawing && !chosen && !splitSource && !review && !crossPending && !supplying && !wantsCollection(description) &&
-        !crossDiagramIntent(description) &&
+    if (routingText && decision && collectionBatch && lastQuestion && !turns.some(t => t.id > lastQuestion.id && t.role === 'user') &&
+        !namedDifferentDrawing && !chosen && !splitSource && !review && !crossPending && !supplying && !explicitCreation && !wantsCollection(routingText) &&
+        !crossDiagramIntent(routingText) &&
         !/^(?:请|帮我)?(?:介绍|解释|新建|画一|另画|重新生成)|^(?:补充|新增)课设规则/u.test(description)) {
       if (!writable) { setError('请在可保存的工作台窗口回复。'); return }
       await answerDelivery(collectionBatch, description)
       return
     }
     const splitDocument = engine?.getSnapshot().document ?? currentDocument
-    if (!splitSource && !attachments.length && splitDocument && asksToSplitDrawing(description, splitDocument.diagramType)) {
+    if (!art && !splitSource && !attachments.length && splitDocument && asksToSplitDrawing(routingText, splitDocument.diagramType)) {
       const plan = describeSplit(splitDocument)
       if (plan) {
         if (review || crossPending) {
@@ -1422,7 +1481,7 @@ export function AiDiagramDialog({
       return
     }
     const rule =
-      !attachments.length && /^(?:补充|新增)课设规则\s*[:：]\s*([\s\S]+)$/u.exec(description)?.[1]?.trim()
+      !attachments.length && /^(?:补充|新增)课设规则\s*[:：]/u.test(description) ? explicitRuleText(description) : undefined
     if (rule) {
       if (rule.length > 1000 || (!rules.includes(rule) && rules.length >= 12)) {
         setError('每条课设规则最多 1000 字，一个对话最多补充 12 条。')
@@ -1445,7 +1504,7 @@ export function AiDiagramDialog({
       return
     }
     const supplement =
-      supplying && supplementTarget
+      art ? undefined : supplying && supplementTarget
         ? { index: supplementTarget.index, answer: description }
         : collectionBatch && collectionReplyTarget(collectionBatch, description)
     if (supplement) {
@@ -1453,7 +1512,7 @@ export function AiDiagramDialog({
       else await supplyCollectionTask(supplement.index, supplement.answer, description)
       return
     }
-    if (!imageRedraw && (wantsCollection(description) || turns.at(-1)?.collectionQuestion)) {
+    if (!illustrationCreation && !illustrationRevision && !imageRedraw && (wantsCollection(routingText) || (!explicitCreation && turns.at(-1)?.collectionQuestion))) {
       if (!writable) {
         setError('请在可保存的工作台窗口生成整套图。')
         return
@@ -1469,7 +1528,7 @@ export function AiDiagramDialog({
       await planCollection(description, !!turns.at(-1)?.splitPlanning)
       return
     }
-    let intent = chosen || splitSource || imageRedraw ? undefined : crossDiagramIntent(description)
+    let intent = chosen || splitSource || imageRedraw || illustrationCreation || illustrationRevision ? undefined : crossDiagramIntent(routingText)
     const collectionSelected = collectionBatch?.tasks.some(
       (task) => task.diagramId && task.diagramId === currentDocument?.id,
     )
@@ -1482,10 +1541,11 @@ export function AiDiagramDialog({
           !currentDocument?.edges.length) ||
         (collectionBatch.tasks.some((task) => task.candidate) &&
           !collectionBatch.tasks.some((task) => task.diagramId)))
-    const namedLibraryCharts = documents.filter(({ title }) => title.length >= 2 && description.includes(title))
+    const namedLibraryCharts = documents.filter(({ title }) => title.length >= 2 && routingText.includes(title))
     const known = [...new Map([...(activeChart ? [activeChart] : []), ...chatDiagrams, ...namedLibraryCharts].map((item) => [item.id, item])).values()]
-    let targeted = splitSource || imageRedraw ? { action: 'new' as const } :
-      chosen ? { action: 'target' as const, diagram: chosen } : chatTarget(description, known, activeChart)
+    let targeted = illustrationRevision ? undefined :
+      illustrationCreation || splitSource || imageRedraw ? { action: 'new' as const } :
+      chosen ? { action: 'target' as const, diagram: chosen } : chatTarget(routingText, known, activeChart)
     let routedCharts = namedLibraryCharts.length >= 2 ? namedLibraryCharts : chatDiagrams
     let routedCritique = false
     const pick = (diagrams: ChatDiagram[]) => {
@@ -1496,14 +1556,14 @@ export function AiDiagramDialog({
       pick(targeted.diagrams)
       return
     }
-    if (!chosen && !intent && !targeted && !/当前|选中/u.test(description) && asksForCritique(description)) {
+    if (!chosen && !intent && !targeted && !/当前|选中/u.test(description) && asksForCritique(routingText)) {
       const repeated = namedLibraryCharts.filter(({ title }) => namedLibraryCharts.filter((item) => item.title === title).length > 1)
       if (repeated.length) {
         pick(repeated)
         return
       }
     }
-    if (!chosen && !intent && !targeted && !review && !crossPending && shouldResolveChatScope(description, known)) {
+    if (!chosen && !intent && !targeted && !review && !crossPending && shouldResolveChatScope(routingText, known)) {
       const candidates = known.slice(0, AI_CROSS_DIAGRAM_LIMIT)
       const controller = new AbortController()
       pending.current = controller
@@ -1545,7 +1605,7 @@ export function AiDiagramDialog({
       if (controller.signal.aborted) return
     }
     const sharedRule =
-      collectionContext && (!targeted || intent === 'edit') && collectionRuleChange(description)
+      !illustrationRevision && collectionContext && (!targeted || intent === 'edit') && collectionRuleChange(routingText)
     if (collectionContext && ((intent && routedCharts === chatDiagrams) || sharedRule)) {
       followTranscript.current = true
       await reviewCollection(description, intent ?? 'edit', sharedRule ? description : undefined)
@@ -1567,7 +1627,9 @@ export function AiDiagramDialog({
       setError('当前对话里没有这张图。请先打开要修改的图纸。')
       return
     }
-    const explicitCanvas = /当前(?:画布|图纸|图)|选中的/u.test(description)
+    const previewDiscussion = !!(artBase || avatarBase) && artworkDiscussion(routingText) &&
+      !/(?:当前|这张)画布|选中|原图|已保存/u.test(description)
+    const explicitCanvas = !previewDiscussion && /(?:当前|这张)(?:画布|图纸|图)|选中的/u.test(description)
     const previousTurn = turns.at(-1)
     const newDrawing =
       target?.action === 'new' ||
@@ -1584,7 +1646,7 @@ export function AiDiagramDialog({
       review &&
       (target?.action === 'new' ||
         (review.mode === 'edit' && review.base.id !== targetId) ||
-        (review.mode === 'generate' && (target?.action === 'target' || explicitCanvas)))
+        (review.mode === 'generate' && !illustrationRevision && (target?.action === 'target' || explicitCanvas)))
     ) {
       setError('请先保存、应用或放弃这份预览，再处理下一张图。')
       return
@@ -1634,7 +1696,7 @@ export function AiDiagramDialog({
                 turn.role === 'user' && turn.scopeId === previousTurn.scopeId && referenceFor(turn.text),
             )?.text
           : undefined
-      const referenceRequest = newDrawing && !splitSource && !imageRedraw
+      const referenceRequest = newDrawing && !illustrationCreation && !splitSource && !imageRedraw
         ? (referenceFor(description) ?? (referencePrompt && referenceFor(referencePrompt)))
         : undefined
       let objectClassReference: AiChatRequest['objectClassReference']
@@ -1738,33 +1800,49 @@ export function AiDiagramDialog({
         assertLocalEditBase(snapshot.document, pendingEdit.base)
       }
       const editDocument = review?.candidate.document ?? snapshot?.document
-      const canvas =
-        editDocument &&
-        localCanvasSchema.safeParse({
-          document: editDocument,
-          selected: selectionOf(editDocument, snapshot?.selection.slice(0, 100) ?? []),
-        }).data
+      const selected = editDocument ? selectionOf(editDocument, snapshot?.selection.slice(0, 100) ?? []) : []
+      const reference = editDocument && !illustrationRevision && !intent && !newDrawing && !attachments.length
+        ? resolveRecentElement(editDocument, description, previousTurn, !!review, selected) : undefined
+      if (reference?.action === 'question' && editDocument) {
+        recordConversation({ ...conversation, turns: [...turns,
+          { ...sent, scopeId: editDocument.id },
+          { id: turnId.current++, role: 'assistant', text: reference.question, scopeId: editDocument.id,
+            question: true, elementClarification: reference.clarification },
+        ] })
+        return
+      }
+      const elementTarget = reference?.action === 'target' ? reference.id : undefined
+      const isCritiqueRequest = !illustrationRevision && !elementTarget && !intent && !newDrawing && (routedCritique || asksForCritique(routingText))
+      const canvas = editDocument && localCanvasSchema.safeParse({
+        document: editDocument, selected: elementTarget ? [elementTarget] : selected,
+      }).data
       if (review && !canvas) throw Error('这份预览暂时无法继续修改。可以先保存后在画布中调整。')
       const document = editDocument ?? (intent || newDrawing ? undefined : currentDocument)
-      const isCritiqueRequest = !intent && !newDrawing && (routedCritique || asksForCritique(description))
       const selectionCritique = isCritiqueRequest && wantsSelectionCritique(description)
       if (selectionCritique && !canvas?.selected.length) throw Error('请先在当前图中选中要检查的图元，再发送这条消息。')
-      const checkpoint = aiMemorySchema.safeParse(conversation.memory).data
-      const batch =
-        turns.length >= (conversation.retryMemoryAfter ?? 0)
-          ? planMemoryBatch(effectiveTurns, checkpoint?.through)
-          : undefined
+      const checkpoint = currentMemory
+      const canCompact = turns.length >= (conversation.retryMemoryAfter ?? 0)
+      const batch = canCompact ? planMemoryBatch(effectiveTurns, checkpoint?.through) : undefined
+      const pressureBatch = canCompact && !batch ? planMemoryBatch(effectiveTurns, checkpoint?.through, true) : undefined
+      const recallScopes = scopeId ? [scopeId] : crossDiagram?.canvases.map(({ document }) => document.id) ?? []
+      const recalled = (!crossDiagram && recallAiTemporaryMaterial(effectiveTurns, scopeId, description)) ||
+        recallAiRules(turns, recallScopes, description, checkpoint, retiredRules)
       const body: AiChatRequest = {
         mode: 'chat',
-        prompt: description,
+        prompt: reference?.action === 'target' ? reference.prompt : description,
+        ...(previousTurn?.question && (!previousTurn.scopeId || previousTurn.scopeId === scopeId) &&
+          { awaitingAnswer: true as const }),
         ...withRetiredRules,
         ...(coreScope && { coreScope }),
         ...(!intent && !newDrawing && canvas && (canvas.document.nodes.length || canvas.document.edges.length) &&
           isCritiqueRequest && {
             critique: selectionCritique ? 'selection' : 'drawing',
           }),
-        history: selectAiHistory(effectiveTurns, scopeId, description, checkpoint?.through, !!batch),
-        memoryContext: checkpoint || batch ? { scopeId, checkpoint, batch } : undefined,
+        history: selectAiHistory(effectiveTurns, scopeId, description, checkpoint?.through, !!(scopeId || batch || pressureBatch || recalled)),
+        ...(scopeId && !crossDiagram && !intent && { taskHistory: collectTaskHistory(turns, scopeId, description, retiredRules) }),
+        memoryContext: checkpoint || batch || pressureBatch || recalled
+          ? { scopeId, checkpoint, batch, pressureBatch, recalled }
+          : undefined,
         attachments: files,
         newAttachmentCount: attachments.length,
         objectClassReference,
@@ -1787,6 +1865,7 @@ export function AiDiagramDialog({
                 title: document.title,
                 canvas,
                 pending: !!review,
+                ...(elementTarget && { elementTarget }),
                 ...(draftPreview && { unpublished: true }),
               }
             : undefined,
@@ -1796,12 +1875,29 @@ export function AiDiagramDialog({
       basis = requestBasis(body)
       if (retry && failedTurn?.basis !== basis)
         throw Error('本轮使用的图纸、选区或资料已更新。请核对后重新发送。')
+      const vectorEdit = canvas?.document.diagramType === 'free' && !draftPreview &&
+        canvas.document.nodes.some(n => n.vectorPath) && !attachments.length &&
+        !isCritiqueRequest && !crossDiagram && !elementTarget && !artworkDiscussion(routingText) && wantsVectorFill(description)
+      const onlySelected = /选中|选区|这(?:个|条|些|几条)路径|selected/iu.test(description)
+      if (vectorEdit && onlySelected && !canvas.selected.length) throw Error('请先选中要换色的矢量路径。')
+      if (vectorEdit && onlySelected && (snapshot?.selection.length ?? 0) > 100)
+        throw Error('请缩小选区后分次换色。')
+      const vectorMap = vectorEdit
+        ? mapVectorRegions(canvas.document, description, onlySelected ? canvas.selected : [])
+        : undefined
+      const request: AiChatRequest = art
+        ? { mode: 'chat', prompt: description, freeArt: art === 'revise' ? { base: artBase } : { agent: true }, history: [], attachments: [] }
+        : avatarCreation || avatarRevision
+          ? { mode: 'chat', prompt: description, avatar: { base: avatarBase }, history: [], attachments: [] }
+          : vectorMap
+            ? { mode: 'chat', prompt: description, vectorView: vectorMap.view, history: [], attachments: [] }
+            : body
       let response: Response
       try {
         response = await fetch(AI_DIAGRAM_PATH, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: chatRequestBody(body),
+          body: chatRequestBody(request),
           signal: controller.signal,
         })
       } catch {
@@ -1815,14 +1911,23 @@ export function AiDiagramDialog({
           typeof result?.error === 'string' ? result.error : 'AI 接口不可用，请通过 AIdraw 本机服务打开。',
         )
       }
-      const { memoryCheckpoint, ...action } = result ?? {}
+      const { memoryCheckpoint, memoryCompactionFailed, ...action } = result ?? {}
       const returnedMemory = aiMemorySchema.safeParse(memoryCheckpoint).data
       const nextMemory =
-        returnedMemory && batch && returnedMemory.through === batch.at(-1)?.id ? returnedMemory : undefined
-      const answer = aiChatAnswerSchema.parse(action)
+        returnedMemory && [batch, pressureBatch].some((candidate) => returnedMemory.through === candidate?.at(-1)?.id)
+          ? returnedMemory
+          : undefined
+      const compactionFailed = memoryCompactionFailed === true || (!!request.memoryContext?.batch && !nextMemory)
+      const answer = request.freeArt ? freeArtAnswer.parse(action) :
+        request.avatar ? avatarAnswer.parse(action) : aiChatAnswerSchema.parse(action)
+      if (previewDiscussion && !['reply', 'question', 'critique'].includes(answer.action))
+        throw Error('这轮只讨论已有预览，已保留原图。')
+      if (vectorMap && answer.action !== 'edit' && answer.action !== 'question')
+        throw Error('没有返回有效的矢量换色方案。')
       const responseId = turnId.current++
       let message: string
       let crossResult: AiCrossResult | undefined
+      let elementRefs: string[] | undefined
       let critique: CritiqueRecord | undefined
       let nextBrief = brief
       let nextPreviewTurnId = previewTurnId
@@ -1833,7 +1938,27 @@ export function AiDiagramDialog({
       let nextDfdReview = conversation.dfdReview
       if (crossDiagram && answer.action !== 'crossReview' && answer.action !== 'question')
         throw Error('AI 没有返回跨图检查结果，请重试。')
-      if (answer.action === 'critique') {
+      if (answer.action === 'freeArt' || answer.action === 'avatar') {
+        const candidate = answer.action === 'freeArt'
+          ? (await import('../generation/free-art-compile')).compileFreeArt(answer.spec, draftPreview?.candidate)
+          : (await import('../generation/avatar-compile')).compileAvatar(answer.spec, draftPreview?.candidate.document.id)
+        if (controller.signal.aborted) return
+        nextReview = { turnId: responseId, mode: 'generate', kind: 'free', candidate,
+          ...(answer.action === 'freeArt' ? { freeArt: answer.spec } : { avatar: answer.spec }) }
+        nextPreviewTurnId = responseId
+        responseScope = candidate.document.id
+        setPreviewOpen(true)
+        setPreviewError('')
+        message = `已${illustrationRevision ? '更新' : '生成'}「${answer.spec.title}」预览，共 ${candidate.document.nodes.length} 条可编辑路径。可以继续描述要调整的地方，或保存到自由画布。`
+        if (answer.action === 'freeArt' && answer.agent) {
+          const { original, status } = answer.agent
+          if (original && status === 'adjusted') {
+            const { compileFreeArt } = await import('../generation/free-art-compile')
+            if (controller.signal.aborted) return
+            nextReview.alternateArt = { original: true, spec: original, candidate: compileFreeArt(original, candidate) }
+          } else if (status === 'skipped') message += '本轮未完成看图检查，已保留初稿。'
+        }
+      } else if (answer.action === 'critique') {
         if (!canvas) throw Error('请先打开要评审的图纸。')
         critique = {
           documentId: canvas.document.id, title: canvas.document.title, revision: canvas.document.revision,
@@ -1857,8 +1982,18 @@ export function AiDiagramDialog({
         message = describeCrossDiagramReview(answer.message, rows)
       } else if (answer.action === 'edit') {
         if (!canvas || (!draftPreview && !snapshot)) throw Error('当前图纸无法应用这项修改。')
-        if (draftPreview) {
-          const patch = buildLocalEdit(canvas.document, answer.operations, canvas.document, { prompt: description })
+        const editOptions = { prompt: description, keepLabelPositions: !!elementTarget }
+        if (vectorMap) {
+          const base = pendingEdit?.base ?? snapshot!.document
+          const operation = readVectorFill(answer.operations, vectorMap.regions.length, description)
+          const candidate = vectorCandidate(canvas.document, vectorMap, [operation], base)
+          nextReview = candidate.changes.length ? { turnId: responseId, mode: 'edit', candidate, base } : undefined
+          message = nextReview
+            ? `已准备「${operation.subject}」换色预览，主色为 ${operation.color}，保留原有明暗、描边和层次。`
+            : '预览与当前图一致。'
+        } else if (draftPreview) {
+          const patch = buildLocalEdit(canvas.document, answer.operations, canvas.document, editOptions)
+          elementRefs = filterElementReferences(patch.document, patch.changes.map(({ id }) => id))
           nextReview = {
             ...draftPreview,
             turnId: responseId,
@@ -1873,7 +2008,9 @@ export function AiDiagramDialog({
           )
         } else {
           const base = pendingEdit?.base ?? snapshot!.document
-          const candidate = buildLocalEdit(canvas.document, answer.operations, base, { prompt: description })
+          const candidate = buildLocalEdit(canvas.document, answer.operations, base, editOptions)
+          const turnChanges = pendingEdit ? describeChanges(canvas.document, candidate.document) : candidate.changes
+          elementRefs = filterElementReferences(candidate.document, turnChanges.map(({ id }) => id))
           nextReview = candidate.changes.length
             ? { turnId: responseId, mode: 'edit', candidate, base }
             : undefined
@@ -1882,7 +2019,8 @@ export function AiDiagramDialog({
             candidate,
           )
         }
-        setPreviewOpen(false)
+        if (vectorMap) setPreviewOpen(true)
+        else if (!review) setPreviewOpen(false)
         setPreviewError('')
         nextPreviewTurnId = nextReview?.turnId
       } else if (answer.action === 'generate') {
@@ -1897,7 +2035,7 @@ export function AiDiagramDialog({
                 (!('scopeId' in t) || !t.scopeId || t.scopeId === scopeId) &&
                 !/^(补充|新增)课设规则[:：]/u.test(t.text),
             )
-            .map((t) => t.text)
+            .map((t) => retainedMaterialText(t.text))
             .filter(Boolean)
           nextBrief = material.join('\n').slice(0, AI_PROMPT_LIMIT)
         }
@@ -1934,6 +2072,7 @@ export function AiDiagramDialog({
         if (waiting) message += `有 ${waiting} 项题面要求待核对。`
       } else {
         if (answer.action === 'planCollection') throw Error('整套绘图需要从当前对话发起。')
+        if (answer.action === 'reply') elementRefs = answer.elementRefs
         message = answer.message
       }
       recordConversation({
@@ -1947,8 +2086,8 @@ export function AiDiagramDialog({
         dfdReview: nextDfdReview,
         memory: remapMemoryScope(nextMemory ?? checkpoint, newDrawing ? scopeId : undefined, responseScope),
         ruleRevisions: remapRuleScope(retiredRules, newDrawing ? scopeId : undefined, responseScope),
-        memoryNeedsRefresh: batch ? !nextMemory : conversation.memoryNeedsRefresh,
-        retryMemoryAfter: batch && !nextMemory ? turns.length + 6 : conversation.retryMemoryAfter,
+        memoryNeedsRefresh: nextMemory ? false : compactionFailed || conversation.memoryNeedsRefresh,
+        retryMemoryAfter: nextMemory ? undefined : compactionFailed ? turns.length + 6 : conversation.retryMemoryAfter,
         turns: [
           ...previousTurns,
           { ...sent, scopeId: responseScope },
@@ -1957,6 +2096,7 @@ export function AiDiagramDialog({
             role: 'assistant',
             text: message,
             scopeId: responseScope,
+            ...(elementRefs?.length && { elementRefs }),
             ...(answer.action === 'question' && { question: true, newDrawing }),
             ...(answer.action === 'question' && dfdContextReference && { dfdSplitContext: dfdContextReference }),
             crossResult,
@@ -2216,7 +2356,7 @@ export function AiDiagramDialog({
   function reviseRule(id: string, replacement?: string) {
     if (!writable || pending.current || savePending.current) return '正在处理对话，请稍后再试。'
     const manual = id.startsWith('rule:') ? rules[Number(id.slice(5))] : undefined
-    const memory = conversation.memory
+    const memory = currentMemory
     const entry = !manual && memory?.entries.find((item) => item.id === id)
     const text = manual || (entry && entry.text)
     if (!text) return '这条规则已更新，请重新查看。'
@@ -2279,7 +2419,7 @@ export function AiDiagramDialog({
 
   const ruleRows: RuleRow[] = [
     ...rules.map((text, i) => ({ id: `rule:${i}`, text, scope: '整个对话', type: '手动规则', confirmed: true })),
-    ...(conversation.memory?.entries ?? []).map((entry) => ({
+    ...(currentMemory?.entries ?? []).map((entry) => ({
       id: entry.id, text: entry.text, confirmed: entry.confirmed,
       type: entry.kind === 'open' ? '待确认问题' : '从对话提取',
       scope: entry.scopeId ? documents.find(({ id }) => id === entry.scopeId)?.title ?? '单图约束' : '整个对话',
@@ -2403,6 +2543,8 @@ export function AiDiagramDialog({
   }
 
   const chatBusy = historyLoading || requesting || saving || reading
+  const forcedArt = prompt.startsWith(freeArtPrefix)
+  const illustration = illustrationFor(temporaryRoutingText(prompt))
   const chatActions = (
     <>
       <button
@@ -2432,6 +2574,9 @@ export function AiDiagramDialog({
     </>
   )
   const reviewTitle = review?.mode === 'edit' ? review.base.title : review?.candidate.document.title
+  const vectorChanges = review?.mode === 'edit' && review.candidate.changes.every(change =>
+    review.candidate.document.nodes.some(node => node.id === change.id && node.vectorPath))
+    ? review.candidate.changes.length : 0
   const reviewCard = review && (
     <div className="ai-review ai-preview-card">
       <header className="ai-preview-heading">
@@ -2509,7 +2654,7 @@ export function AiDiagramDialog({
                   checkRoutes
                   inCard
                   highlightIds={
-                    (review.mode === 'edit' ? review.candidate.changes : review.fillChanges)
+                    (vectorChanges ? undefined : review.mode === 'edit' ? review.candidate.changes : review.fillChanges)
                       ?.filter((c) => c.action !== '删除').map((c) => c.id)
                   }
                 />
@@ -2545,7 +2690,8 @@ export function AiDiagramDialog({
                 )}
                 {(review.mode === 'edit' || review.fillChanges?.length) && (
                   <ul className="ai-change-list" aria-label="修改内容">
-                    {(review.mode === 'edit' ? review.candidate.changes : review.fillChanges)?.map((change) => (
+                    {vectorChanges ? <li>调整 {vectorChanges} 条矢量路径的填色</li> :
+                    (review.mode === 'edit' ? review.candidate.changes : review.fillChanges)?.map((change) => (
                       <li key={change.action + change.id}>
                         {change.action}
                         {change.kind} · {change.label}
@@ -2557,6 +2703,20 @@ export function AiDiagramDialog({
             )}
             <div className="ai-actions ai-preview-actions">
               {!writable && <p className="generation-error">此窗口暂时无法保存图纸。</p>}
+              {!createdId && review.mode === 'generate' && review.alternateArt && review.freeArt && (
+                <button type="button" className="button quiet" disabled={requesting || saving}
+                  onClick={() => {
+                    const other = review.alternateArt
+                    if (!other || !review.freeArt) return
+                    setFailedTurn(undefined)
+                    setPreviewError('')
+                    recordConversation({ ...conversation, preview: {
+                      ...review, candidate: other.candidate, freeArt: other.spec,
+                      alternateArt: { original: !other.original, spec: review.freeArt, candidate: review.candidate },
+                    } })
+                  }}
+                >{review.alternateArt.original ? '切到初稿' : '切到修订稿'}</button>
+              )}
               <button
                 className="button primary"
                 type="button"
@@ -2885,6 +3045,17 @@ export function AiDiagramDialog({
                 </button>
               </div>
             )}
+            {!review && !requesting && illustration === 'create' && (
+              <p className="subtle">自由绘图 · 将新建可编辑的矢量插画，并将本轮预览和两处放大图发送给当前模型精绘、检查。</p>
+            )}
+            {!requesting && illustration === 'classify' && (
+              <p className="subtle">先根据这句话判断图种。若要画插画，将使用自由绘图，并发送新图预览和局部放大图给当前模型检查。</p>
+            )}
+            {!attachments.length && !illustration && !artworkDiscussion(prompt) &&
+              !(review?.mode === 'generate' && (review.avatar || review.freeArt)) && wantsVectorFill(prompt) &&
+              (review?.candidate.document ?? activeDocument)?.nodes.some(n => n.vectorPath) && (
+                <p className="subtle">发送时会将矢量画面和分区预览交给已配置的模型识别，修改前可预览。</p>
+              )}
             {attachmentError && (
               <p className="generation-error ai-attachment-error" role="alert">
                 {attachmentError}
@@ -2928,7 +3099,11 @@ export function AiDiagramDialog({
               maxLength={AI_PROMPT_LIMIT}
               value={prompt}
               readOnly={historyLoading || requesting || saving || !!createdId || !!dfdReview}
-              placeholder={dfdReview ? '请先在上方确认或放弃清单' : supplying ? '填写补充资料，或添加附件…' : '描述要画或修改的内容…'}
+              placeholder={dfdReview ? '请先在上方确认或放弃清单' : supplying ? '填写补充资料，或添加附件…' :
+                review?.mode === 'generate' && review.avatar ? '例如：换成双马尾，戴上圆眼镜…' :
+                review?.mode === 'generate' && review.freeArt ? '描述想修改的部位，或添加新的细节…' :
+                activeDocument?.diagramType === 'free' && !activeDocument.nodes.length ? '例如：画一只游在星空里的鲸鱼，或画一个动漫头像…' :
+                  '描述要画或修改的内容…'}
               onChange={(event) => setPrompt(event.target.value)}
               onKeyDown={(event) => {
                 if (!shouldSendChat(event.nativeEvent, sendShortcut)) return
@@ -2959,11 +3134,27 @@ export function AiDiagramDialog({
                 className="tool ai-attach"
                 type="button"
                 aria-label="添加图片或文件"
-                disabled={chatBusy || !!createdId || !!dfdReview || attachments.length >= AI_ATTACHMENT_COUNT}
+                disabled={chatBusy || !!createdId || !!dfdReview || forcedArt || attachments.length >= AI_ATTACHMENT_COUNT}
                 onClick={() => filePicker.current?.click()}
               >
                 <Paperclip size={16} aria-hidden="true" />
               </button>
+              {!review && !supplying && !targetChoices && !dfdReview && !crossPending && (forcedArt || (!attachments.length && !selection?.length)) && (
+                <button
+                  className={`tool ai-art-mode${forcedArt ? ' active' : ''}`}
+                  type="button"
+                  aria-pressed={forcedArt}
+                  title={forcedArt ? '移除自由绘图前缀' : '为本轮添加自由绘图前缀，直接描述想画的内容'}
+                  disabled={chatBusy || !!createdId || (!forcedArt && prompt.length + freeArtPrefix.length > AI_PROMPT_LIMIT)}
+                  onClick={() => {
+                    setAttachmentError('')
+                    setPrompt(forcedArt ? prompt.slice(freeArtPrefix.length) : freeArtPrefix + prompt)
+                    field.current?.focus()
+                  }}
+                >
+                  <PenTool size={15} aria-hidden="true" />自由绘图
+                </button>
+              )}
               {!!selection?.length && !review && (
                 <span className="ai-selection-context">已选 {selection.length} 项</span>
               )}
@@ -2976,7 +3167,7 @@ export function AiDiagramDialog({
                 className="tool ai-send"
                 type="submit"
                 aria-label="发送"
-                disabled={(!prompt.trim() && !attachments.length) || chatBusy || !!createdId || !!dfdReview}
+                disabled={(!prompt.trim() && !attachments.length) || prompt.trim() === freeArtPrefix || chatBusy || !!createdId || !!dfdReview}
               >
                 <ArrowUp size={17} aria-hidden="true" />
               </button>

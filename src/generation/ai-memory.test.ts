@@ -10,6 +10,7 @@ import {
   planMemoryBatch,
   remapMemoryScope,
   remapRuleScope,
+  restoreMemoryScopes,
   selectAiMemories,
   type AiMemory,
 } from './ai-memory'
@@ -20,6 +21,30 @@ const complete = (content: object) =>
 const reply = { action: 'reply', message: '已核对流程。' }
 
 describe('AI memory', () => {
+  it('offers a smaller old prefix under pressure without splitting a question and its answer', () => {
+    const turns: AiTurn[] = Array.from({ length: 9 }, (_, id) =>
+      ({ id, role: 'user', text: '一条简短的消息' }))
+    turns[2] = { id: 2, role: 'assistant', question: true, text: '还有其他要求吗？' }
+    expect(planMemoryBatch(turns)).toBeUndefined()
+    expect(planMemoryBatch(turns, -1, true)?.map(({ id }) => id)).toEqual([0, 1])
+    expect(planMemoryBatch(turns, 1, true)).toBeUndefined()
+  })
+
+  it('restores the original scope of legacy global rules and rejects withdrawal from another diagram', () => {
+    const legacy: AiMemory = { through: 4, entries: [
+      { id: 'old', kind: 'rule', text: '请保留人工复核', sourceTurnId: 3 },
+      { id: 'global', kind: 'rule', text: '黑白风格', sourceTurnId: 4 },
+    ] }
+    const restored = restoreMemoryScopes(legacy, [
+      { id: 3, role: 'user', scopeId: 'original', text: '请保留人工复核' },
+      { id: 4, role: 'user', text: '黑白风格' },
+    ])
+    expect(selectAiMemories(restored, ['other'], '').map(({ id }) => id)).toEqual(['global'])
+    const batch = [{ id: 5, role: 'user' as const, scopeId: 'other', text: '撤回人工复核' }]
+    expect(() => applyMemoryChanges(restored, batch, {
+      changes: [{ op: 'forget', id: 'old', quote: batch[0].text, turn: 5 }],
+    })).toThrow('无法撤回该记忆条目')
+  })
   it('does not send withdrawn corrections for compaction after a drawing is saved', async () => {
     const text = '未通过验收时关闭工单'
     const sorted: AiTurn[] = [
@@ -165,15 +190,14 @@ describe('AI memory', () => {
     expect(modelContext).toHaveLength(30)
     expect(modelContext.slice(0, 8).every(({ memory }) => !memory)).toBe(true)
     expect(modelContext.every(({ history }) => history.length <= 10)).toBe(true)
-    const finalTexts = modelContext.at(-1)!.memory!.map(({ text }) => text)
-    expect(finalTexts).toEqual([newRule])
+    expect(modelContext.at(-1)!.memory).toBeUndefined()
     const restored = aiMemorySchema.parse(JSON.parse(JSON.stringify(checkpoint)))
     expect(
       selectAiMemories(remapMemoryScope(restored, 'activity', 'saved'), ['saved'], '泳道').map(
         ({ text }) => text,
       ),
     ).toEqual([constraint, newRule])
-    expect(selectAiMemories(restored, ['sequence'], '').map(({ text }) => text)).toEqual([other, newRule])
+    expect(selectAiMemories(restored, ['sequence'], '').map(({ text }) => text)).toEqual([other])
     expect(JSON.stringify(modelContext.at(-1))).not.toContain(oldRule)
   })
 
@@ -219,7 +243,7 @@ describe('AI memory', () => {
       new AbortController().signal,
       call,
     )
-    expect(result).toEqual(reply)
+    expect(result).toEqual({ ...reply, memoryCompactionFailed: true })
     expect(calls).toBe(2)
   })
 })

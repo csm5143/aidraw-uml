@@ -2787,6 +2787,15 @@ svg {
 .import-dialog {
   max-width: 620px;
 }
+.vector-import-preview {
+  display: block;
+  width: 100%;
+  height: min(32vh, 280px);
+  object-fit: contain;
+  background: white;
+  border: 1px solid var(--line, #e5e5ed);
+  border-radius: 12px;
+}
 .import-list {
   max-height: 300px;
   overflow: auto;

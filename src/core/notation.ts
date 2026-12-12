@@ -54,7 +54,7 @@ export function instanceTitle(n: DiagramNode) {
   return n.instance?.className ? `${n.label ? `${n.label} ` : ''}: ${n.instance.className}` : n.label || ':'
 }
 
-export function erColumnText(column: NonNullable<DiagramNode['erColumns']>[number]) {
+export function erColumnText(column: Omit<NonNullable<DiagramNode['erColumns']>[number], 'id'>) {
   const key = erKeyNames[column.key ?? 'none']
   return `${key ? key + '  ' : ''}${column.name}${column.dataType ? '  ' + column.dataType : ''}`
 }
@@ -81,9 +81,29 @@ function architectureText(node: DiagramNode) {
   return { title, description, width, detailSize, titleHeight, detailHeight, gap }
 }
 export function nodeParts(n: DiagramNode, containsItems = false, portInward = false): Part[] {
+  if (n.vectorPath) {
+    const path = n.vectorPath
+    return [{
+      tag: 'path',
+      attrs: {
+        d: path.d,
+        transform: `scale(${n.width / path.width} ${n.height / path.height}) matrix(${path.transform.join(' ')})`,
+        fill: n.style.fillVisible === false ? 'none' : n.style.fill,
+        fillRule: path.fillRule,
+        fillOpacity: path.fillOpacity,
+        stroke: n.style.borderVisible === false ? 'none' : n.style.stroke,
+        strokeWidth: n.style.strokeWidth ?? path.strokeWidth,
+        strokeOpacity: path.strokeOpacity,
+        strokeLinecap: path.lineCap,
+        strokeLinejoin: path.lineJoin,
+        strokeMiterlimit: path.miterLimit,
+        opacity: n.style.opacity ?? 1,
+      },
+    }]
+  }
   if (n.ink) {
-    const width = n.style.strokeWidth ?? 3
-    const { d, filled } = inkPath(inkNodePoints(n), width, n.ink.brush)
+    const width = n.ink.nib?.width ?? n.style.strokeWidth ?? 3
+    const { d, filled } = inkPath(inkNodePoints(n), width, n.ink.brush,n.ink.nib?.kind)
     return [
       {
         tag: 'path',
@@ -531,16 +551,19 @@ function notationParts(n: DiagramNode, containsItems: boolean, portInward: boole
       fontWeight: 600,
       ...(n.classifier.abstract ? { fontStyle: 'italic' } : {}),
     })
-    path(`M 0 ${header} H ${w}`, { fill: 'none' })
-    let y = header + 17
+    if (n.classifier.attributes.length || n.classifier.operations.length)
+      path(`M 0 ${header} H ${w}`, { fill: 'none' })
+    let y = header + Math.max(17, f)
     for (const m of n.classifier.attributes) {
       const value = memberText(m)
       txt(value, 10, y, w - 20, { ...(m.static ? { textDecoration: 'underline' } : {}) })
       y += Math.max(1, wrapLabel(value, w - 20, f).length) * f * 1.4 + 5
     }
-    y = Math.max(y, header + 34)
-    path(`M 0 ${y} H ${w}`, { fill: 'none' })
-    y += 18
+    if (n.classifier.attributes.length && n.classifier.operations.length) {
+      y = Math.max(y, header + 34)
+      path(`M 0 ${y} H ${w}`, { fill: 'none' })
+      y += Math.max(18, f)
+    }
     for (const m of n.classifier.operations) {
       const value = memberText(m, true)
       txt(value, 10, y, w - 20, {

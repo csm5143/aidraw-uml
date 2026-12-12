@@ -628,7 +628,9 @@ export class EditorEngine {
   updateEdge(id: string, patch: Partial<DiagramEdge>, label = '修改关系') {
     this.commit(label, (doc) => {
       const edge = doc.edges.find((e) => e.id === id)
-      if (edge) Object.assign(edge, clone(patch), { id: edge.id })
+      if (!edge) return
+      Object.assign(edge, clone(patch), { id: edge.id })
+      if (edge.kind !== 'association') delete edge.navigability
     })
   }
   addCommunicationMessage(id: string, after?: string) {
@@ -668,6 +670,9 @@ export class EditorEngine {
         targetRole: edge.sourceRole,
         sourceMultiplicity: edge.targetMultiplicity,
         targetMultiplicity: edge.sourceMultiplicity,
+        ...(edge.navigability && {
+          navigability: edge.navigability === 'both' ? 'both' : edge.navigability === 'source' ? 'target' : 'source',
+        }),
         ...(edge.messages && {
           messages: edge.messages.map((message) => ({
             ...message,

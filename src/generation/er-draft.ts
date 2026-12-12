@@ -133,6 +133,17 @@ export function validateErDraft(input: unknown) {
 const textWidth = (text: string) =>
   Array.from(text).reduce((sum, char) => sum + (/^[\x00-\xff]$/.test(char) ? 8 : 14), 0)
 
+function relationEndRole(role: string | undefined, table: string, relation: string) {
+  if (!role) return
+  const clean = (s: string) => s.normalize('NFKC').replace(/[\s，、,]/gu, '')
+  const value = clean(role), label = clean(table).replace(/表$/u, '')
+  const endpoint = value.replace(/^(?:被)?(?:(?:发布|领取|发送|接收)的)?(?:引用|关联)?/u, '').replace(/表$/u, '')
+  const reference = /^(?:被)?引用/u.test(value)
+  return value === clean(relation) || endpoint === label ||
+    reference && (endpoint.replace(/[者人]$/u, '') === clean(relation) || endpoint.length >= 2 && label.startsWith(endpoint)) ||
+    /^(?:被引用|引用端|被引用端|关联记录)$/u.test(value) ? undefined : role
+}
+
 export function compileEr(input: unknown): Candidate {
   const spec = validateErDraft(input)
   const doc = emptyDiagram('er')
@@ -167,7 +178,12 @@ export function compileEr(input: unknown): Candidate {
     spec.scope === 'system'
       ? spec.entities.toSorted((a, b) => (a.module ?? '').localeCompare(b.module ?? '', 'zh-CN'))
       : spec.entities
-  const stride = 550
+  const widths = (entity: (typeof ordered)[number]) => Math.min(390, Math.max(
+    230, ...[entity.name, entity.module ?? '', ...entity.attributes.map(erColumnText)].map(
+      (text) => textWidth(text) + 28,
+    ),
+  ))
+  const stride = crow ? Math.max(...ordered.map(widths)) + 140 : 550
   const columnsPerRow = Math.min(4, Math.ceil(Math.sqrt(ordered.length)))
   let y = 120
   for (let offset = 0; offset < ordered.length; offset += columnsPerRow) {
@@ -178,15 +194,7 @@ export function compileEr(input: unknown): Candidate {
       node.erModule = entity.module
       if (crow) {
         node.erColumns = entity.attributes.map((column) => ({ ...column, id: newId() }))
-        node.width = Math.min(
-          390,
-          Math.max(
-            230,
-            ...[entity.name, entity.module ?? '', ...node.erColumns.map(erColumnText)].map(
-              (text) => textWidth(text) + 28,
-            ),
-          ),
-        )
+        node.width = widths(entity)
         node.height = Math.max(node.height, contentSize(node).height)
       } else {
         attributes(node, entity.attributes)
@@ -196,7 +204,7 @@ export function compileEr(input: unknown): Candidate {
       columns.add(x + stride - 65)
     })
     rows.add(y - 58)
-    y = Math.max(...doc.nodes.slice(first).map((node) => node.y + node.height)) + 196
+    y = Math.max(...doc.nodes.slice(first).map((node) => node.y + node.height)) + (crow ? 144 : 196)
     rows.add(y - 64)
   }
   for (const relation of spec.relationships) {
@@ -208,8 +216,8 @@ export function compileEr(input: unknown): Candidate {
         label: relation.name,
         sourceMultiplicity: a.cardinality,
         targetMultiplicity: b.cardinality,
-        sourceRole: a.role,
-        targetRole: b.role,
+        sourceRole: a.node === b.node ? a.role : relationEndRole(a.role, a.node.label, relation.name),
+        targetRole: a.node === b.node ? b.role : relationEndRole(b.role, b.node.label, relation.name),
       })
       continue
     }

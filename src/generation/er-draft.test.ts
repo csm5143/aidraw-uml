@@ -1,3 +1,5 @@
+import { sourceErPrimaryKeys } from './chen-attribute-source'
+import { assertErOverview } from '../../server/source-semantics'
 import { describe, expect, it, vi } from 'vitest'
 import { generateWithAi } from '../../server/diagram-ai'
 import { EditorEngine } from '../core/editor'
@@ -409,4 +411,32 @@ describe('E-R diagrams', () => {
       message: expect.stringContaining('「项目」的「项目编号」'),
     })
   })
+})
+
+
+it('recovers explicit table primary keys without guessing keys or inventing links for declared standalone tables', () => {
+  const facts = [
+    '各表的 id 均为资料明确给出的主键。',
+    '字典表为独立表。',
+    '表 4-1 客户表\n字段名称 | 项目名称 | 主键\ncustomer_code | 客户编号 | 是\nref | 引用编号 | 否',
+  ]
+  const draft = validateErDraft({
+    title: '数据库表关系', scope: 'system', notation: 'crow', entities: [
+      { id: 'customer', name: '客户', attributes: [{ name: '客户编号', key: 'none' }, { name: 'ref' }] },
+      { id: 'order', name: '订单', attributes: [{ name: 'id', key: 'none' }, { name: 'user_id' }] },
+      { id: 'dictionary', name: '字典', attributes: [{ name: 'id' }] },
+    ], relationships: [{ name: '创建订单', participants: [{ entity: 'customer', role: '被引用客户' },
+      { entity: 'order', role: '订单' }] }],
+  })
+  const sourced = sourceErPrimaryKeys(draft, facts)
+  expect(() => assertErOverview(sourced, facts)).not.toThrow()
+  expect(() => assertErOverview(sourced, [])).toThrow('字典')
+  const { document } = compileEr(sourced)
+  expect(document.edges).toHaveLength(1)
+  expect(document.edges[0].sourceRole).toBeUndefined()
+  expect(document.edges[0].targetRole).toBeUndefined()
+  const svg = renderSvg(document).svg
+  expect(svg).toContain('PK  客户编号')
+  expect(svg.match(/PK  id</gu)).toHaveLength(2)
+  expect(svg).not.toContain('PK  user_id')
 })

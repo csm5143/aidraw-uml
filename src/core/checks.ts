@@ -51,6 +51,7 @@ export function crossesNode(doc: Diagram, edge: DiagramEdge, actualRoute?: Point
   for (const n of doc.nodes.filter(
     (n) =>
       n.kind !== 'freehand' &&
+      n.kind !== 'vectorPath' &&
       n.id !== edge.source &&
       n.id !== edge.target &&
       (!isContainer(n) ||

@@ -28,7 +28,7 @@ const fields = {
 }
 const modelConfig = z.object(fields).strict()
 type ModelConfig = z.infer<typeof modelConfig>
-export type AiConfig = Partial<ModelConfig>
+export type AiConfig = Partial<ModelConfig> & { contextWindow?: number; taskHistory?: boolean; responseRecovery?: boolean }
 
 const settingsRequest = z.discriminatedUnion('action', [
   z.object({ action: z.literal('read') }).strict(),
@@ -102,7 +102,10 @@ export function createModelSettings(file: string, env: AiConfig, probe: Probe) {
     }
   }
   return {
-    current: async () => (await load()).config,
+    current: async (): Promise<AiConfig> => ({
+      ...(await load()).config, contextWindow: env.contextWindow, taskHistory: env.taskHistory,
+      responseRecovery: env.responseRecovery,
+    }),
     async handle(input: unknown, signal: AbortSignal) {
       const parsed = settingsRequest.safeParse(input)
       if (!parsed.success) throw new ModelSettingsError(400, '请检查 API 地址、模型 ID 和 API Key 的格式。')

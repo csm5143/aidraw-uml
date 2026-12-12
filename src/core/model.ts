@@ -7,6 +7,9 @@ import { labelOverflows } from './text'
 import { defaultStyle, isBoundaryAttachment } from './geometry'
 import { absolutePosition } from './positions'
 import { lineEndpoints, strokePatterns } from './stroke'
+import { vectorPathSchema } from './vector-path'
+import { vectorEffects } from './vector-effects'
+import { brushKinds, brushLimit } from './vector-brush'
 import { deploymentKinds } from './deployment'
 import { canContain, fitsContainer, isNestedKind } from './containment'
 import { communicationMessageSchema } from './communication'
@@ -26,6 +29,7 @@ const finite = z.number().finite().min(-100000).max(100000)
 const point = z.object({ x: finite, y: finite }).strict()
 export const INK_POINT_LIMIT = 1024
 export const INK_WIDTH_LIMIT = 12
+export const DIAGRAM_NODE_LIMIT = 500
 const fraction = z.number().finite().min(0).max(1)
 export const nodeKindSchema = z.enum([
   'actor',
@@ -65,8 +69,11 @@ export const nodeKindSchema = z.enum([
   'text',
   'textbox',
   'freehand',
+  'vectorPath',
   ...commonShapeKinds,
 ])
+export const classNavigabilitySchema = z.enum(['source', 'target', 'both'])
+
 export const relationSchema = z.enum([
   'association',
   'objectLink',
@@ -166,8 +173,8 @@ export const nodeSchema = z
     label: text,
     x: finite,
     y: finite,
-    width: z.number().min(COMPOSITE_PORT_SIZE).max(12000),
-    height: z.number().min(COMPOSITE_PORT_SIZE).max(12000),
+    width: z.number().min(1).max(12000),
+    height: z.number().min(1).max(12000),
     parentId: id.optional(),
     laneId: id.optional(),
     lanes: z
@@ -217,6 +224,8 @@ export const nodeSchema = z
     ink: z
       .object({
         brush: z.boolean(),
+        effects: vectorEffects.optional(),
+        nib: z.object({kind:z.enum(brushKinds),width:z.number().min(1).max(brushLimit)}).strict().optional(),
         autoColor: z.boolean(),
         points: z
           .array(z.object({ x: fraction, y: fraction, pressure: fraction }).strict())
@@ -225,6 +234,7 @@ export const nodeSchema = z
       })
       .strict()
       .optional(),
+    vectorPath: vectorPathSchema.optional(),
     locked: z.boolean(),
     style: z
       .object({
@@ -243,6 +253,8 @@ export const nodeSchema = z
       .strict(),
   })
   .strict()
+  .refine((node) => node.kind === 'vectorPath' ||
+    (node.width >= COMPOSITE_PORT_SIZE && node.height >= COMPOSITE_PORT_SIZE))
 
 export const edgeSchema = z
   .object({
@@ -251,6 +263,7 @@ export const edgeSchema = z
     pendingRelation: z.union([relationSchema.exclude(['freeLine']), z.literal('erAuto')]).optional(),
     messages: z.array(communicationMessageSchema).max(24).optional(),
     label: text.optional(),
+    navigability: classNavigabilitySchema.optional(),
     sourceRole: z.string().max(100).optional(),
     targetRole: z.string().max(100).optional(),
     sourceMultiplicity: z.string().max(40).optional(),
@@ -325,7 +338,7 @@ export const diagramSchema = z
     erScope: erScopeSchema.optional(),
     dfdLevel: dfdLevelSchema.optional(),
     dfdContext: dfdContextSchema.optional(),
-    nodes: z.array(nodeSchema).max(500),
+    nodes: z.array(nodeSchema).max(DIAGRAM_NODE_LIMIT),
     edges: z.array(edgeSchema).max(1200),
   })
   .strict()
@@ -449,6 +462,7 @@ export const nodeNames: Record<NodeKind, string> = {
   text: '纯文本',
   textbox: '标题文本框',
   freehand: '自由笔迹',
+  vectorPath: '矢量路径',
   ...(Object.fromEntries(commonShapeKinds.map((kind) => [kind, commonShapes[kind][0]])) as Record<
     CommonShape,
     string
@@ -525,6 +539,7 @@ export function makeNode(
     text: [160, 52],
     textbox: [240, 118],
     freehand: [32, 24],
+    vectorPath: [32, 24],
   }
   const [width, height] = isCommonShape(kind) ? [commonShapes[kind][1], commonShapes[kind][2]] : sizes[kind]!
   const symbolic = [
@@ -539,6 +554,7 @@ export function makeNode(
     'merge',
     'choice',
     'freehand',
+    'vectorPath',
   ].includes(kind)
   return {
     id: newId(),
@@ -613,7 +629,11 @@ export function validateDiagram(input: unknown): Diagram {
   if (new Set(allIds).size !== allIds.length) throw new Error('图形或连线的编号重复')
   const nodes = new Map(doc.nodes.map((n) => [n.id, n]))
   for (const node of doc.nodes) {
-    if (node.kind !== 'compositePort' && (node.width < 32 || node.height < 24)) throw Error('图形尺寸过小')
+    if (node.kind !== 'compositePort' && node.kind !== 'vectorPath' && (node.width < 32 || node.height < 24))
+      throw Error('图形尺寸过小')
+    if ((node.kind === 'vectorPath') !== !!node.vectorPath ||
+      (node.vectorPath && (doc.diagramType !== 'free' || node.parentId || node.laneId || node.lanes)))
+      throw Error('矢量路径只能作为自由画布上的独立图元')
     if (
       (node.kind === 'freehand') !== !!node.ink ||
       (node.ink && (node.parentId || node.laneId || node.lanes))
@@ -716,7 +736,7 @@ export function inspectDiagram(doc: Diagram): Issue[] {
     relations = new Set<string>()
   const hasSystemBoundary = doc.nodes.some((node) => node.kind === 'boundary')
   for (const node of doc.nodes) {
-    if (node.kind === 'freehand') continue
+    if (node.kind === 'freehand' || node.kind === 'vectorPath') continue
     const name = JSON.stringify([
       node.kind,
       node.kind === 'package' ? (node.parentId ?? '') : '',
@@ -780,6 +800,7 @@ export function inspectDiagram(doc: Diagram): Issue[] {
       edge.guard?.trim() ?? '',
       edge.label?.trim() ?? '',
       edge.wholeEnd,
+      edge.navigability === 'both' ? 'both' : edge.navigability && edge[edge.navigability],
     ])
     if (relations.has(key))
       issues.push({

@@ -1,7 +1,8 @@
 import { INK_WIDTH_LIMIT, makeNode, type DiagramNode, type Point } from './model'
+import { brushOutline, type BrushKind } from './vector-brush'
 
 export type InkPoint = Point & { pressure: number }
-export type InkStyle = { width: number; brush: boolean; color?: string }
+export type InkStyle = { width: number; brush: boolean; color?: string; kind?: BrushKind }
 
 const rounded = (value: number) => Math.round(value * 1000) / 1000
 const position = ({ x, y }: Point) => `${rounded(x)} ${rounded(y)}`
@@ -24,7 +25,15 @@ function smoothToEnd(points: Point[]) {
   )
 }
 
-export function inkPath(points: InkPoint[], width: number, brush: boolean) {
+export function inkPath(points: InkPoint[], width: number, brush: boolean, kind?: BrushKind) {
+  if (kind && points.length)
+    return {
+      d: brushOutline(
+        kind,
+        points.map((p) => ({ x: p.x, y: p.y, width: width * (brush ? 0.4 + 1.2 * p.pressure : 1) })),
+      ),
+      filled: true,
+    }
   const radius = (point: InkPoint) => width * (brush ? 0.2 + 0.6 * point.pressure : 0.5)
   if (!brush) return { d: centerline(points), filled: false }
   if (points.length === 1) {
@@ -72,12 +81,23 @@ export function inkNodePoints(node: DiagramNode): InkPoint[] {
 export function makeInkNode(points: InkPoint[], style: InkStyle): DiagramNode {
   const xs = points.map(({ x }) => x),
     ys = points.map(({ y }) => y)
+  if (style.kind === 'crescent') {
+    // The bow can extend far outside the recorded drag between its horns.
+    const first = points[0],
+      last = points.at(-1)!
+    const r = Math.hypot(first.x - last.x, first.y - last.y) / 2
+    const cx = (first.x + last.x) / 2,
+      cy = (first.y + last.y) / 2
+    xs.push(cx - r, cx + r)
+    ys.push(cy - r, cy + r)
+  }
   const left = Math.min(...xs),
     top = Math.min(...ys)
   const w = Math.max(...xs) - left,
     h = Math.max(...ys) - top
-  const width = Math.max(32, w + 2 * INK_WIDTH_LIMIT)
-  const height = Math.max(24, h + 2 * INK_WIDTH_LIMIT)
+  const padding = style.kind ? Math.max(INK_WIDTH_LIMIT, style.width) : INK_WIDTH_LIMIT
+  const width = Math.max(32, w + 2 * padding)
+  const height = Math.max(24, h + 2 * padding)
   const x = left - (width - w) / 2,
     y = top - (height - h) / 2
   const node = makeNode('freehand', { x, y })
@@ -88,11 +108,12 @@ export function makeInkNode(points: InkPoint[], style: InkStyle): DiagramNode {
     style: {
       ...node.style,
       stroke: style.color ?? node.style.stroke,
-      strokeWidth: style.width,
+      strokeWidth: Math.min(INK_WIDTH_LIMIT, style.width),
       fillVisible: false,
     },
     ink: {
       brush: style.brush,
+      ...(style.kind ? { nib: { kind: style.kind, width: style.width } } : {}),
       autoColor: style.color === undefined,
       points: points.map((point) => ({
         x: Math.round(((point.x - x) / width) * 1e6) / 1e6,

@@ -3,7 +3,7 @@ import { readExisting, type ExistingEdit } from '../generation/existing-draft'
 import { applyExisting, type IncrementalCandidate } from '../generation/reconcile'
 import { ImportDialog } from './ImportDialog'
 import { ColorPickerLayer } from './ColorField'
-import { readImportFile, type ImportPlan } from '../persistence/import'
+import { readImportFile, vectorImageAccept, type ImportPlan } from '../persistence/import'
 import { diagramDefinitions, edgeDiagramType, isSequenceRelation, relationTools } from '../core/uml'
 import { RelationIcon, ShapeLibrary, paletteDragType } from './ShapeLibrary'
 import { FreeLineProperties, lineDragType } from './FreeLines'
@@ -75,6 +75,7 @@ import { applyRouteOptimization, buildRouteOptimization, routeOptimizationUnavai
 import { RouteOptimizationDialog } from './RouteOptimizationDialog'
 import { SidebarResizeHandle, useSidebarWidths } from './SidebarResize'
 import { FreehandProperties, FreehandTools } from './FreehandTools'
+import { VectorPathProperties } from './VectorPathProperties'
 import type { InkStyle } from '../core/freehand'
 
 const iconsize = 16
@@ -225,7 +226,8 @@ function EditorWorkspace({
   const definition = diagramDefinitions[doc.diagramType]
   const host = useRef<HTMLDivElement>(null),
     adapter = useRef<CanvasAdapter | null>(null),
-    file = useRef<HTMLInputElement>(null)
+    file = useRef<HTMLInputElement>(null),
+    vectorFile = useRef<HTMLInputElement>(null)
   const nameInput = useRef<HTMLTextAreaElement>(null)
   const [inlineLabelId, setInlineLabelId] = useState<string>()
   const [edgeEndEdit, setEdgeEndEdit] = useState<EdgeEndEdit>()
@@ -327,7 +329,8 @@ function EditorWorkspace({
   )
   const toastRef = useSuccessFeedback<HTMLDivElement>(toast)
   const [storageOpen, setStorageOpen] = useState(startup.status === 'protected'),
-    [busy, setBusy] = useState(false)
+    [busyMessage, setBusy] = useState('')
+  const busy = !!busyMessage
   const [protection, setProtection] = useState(initialWarning)
   const [generationDraft, setGenerationDraft] = useState(() => managedSession?.draft ?? emptySpec())
   const [structureEdit, setStructureEdit] = useState<ExistingEdit | null>(
@@ -665,7 +668,7 @@ function EditorWorkspace({
     if (!lease.writable) throw new Error('请先重新读取并接管保存权限')
     engine.flushEdit()
     adapter.current?.cancelGesture()
-    setBusy(true)
+    setBusy('正在恢复，请稍候…')
     try {
       const prepared = engine.prepareReplacement(managedSession ? { ...candidate, id: doc.id } : candidate)
       await autosave.replace(
@@ -686,7 +689,7 @@ function EditorWorkspace({
         }
       requestAnimationFrame(() => adapter.current?.fit())
     } finally {
-      setBusy(false)
+      setBusy('')
     }
   }
   return (
@@ -970,6 +973,15 @@ function EditorWorkspace({
                     }}
                   >
                     打开文件
+                  </button>
+                  <button
+                    disabled={!lease.writable}
+                    onClick={() => {
+                      setMoreOpen(false)
+                      run(() => vectorFile.current?.click())
+                    }}
+                  >
+                    导入图片为矢量
                   </button>
                   <button
                     onClick={() => {
@@ -1304,7 +1316,7 @@ function EditorWorkspace({
             </div>
           </div>
           <div className="ai-dock-slot" ref={aiDockRef} hidden={!aiDocked} />
-          {!aiDocked && ((selectedNode && selectedNode.kind !== 'freehand') || selectedEdge) && (
+          {!aiDocked && ((selectedNode && selectedNode.kind !== 'freehand' && !selectedNode.vectorPath) || selectedEdge) && (
             <div className="selection-property-tabs" role="group" aria-label="所选元素属性">
               {(
                 [
@@ -1327,6 +1339,8 @@ function EditorWorkspace({
           <div className="properties-scroll" hidden={aiDocked}>
             {selectedNode?.kind === 'freehand' ? (
               <FreehandProperties key={selectedNode.id} node={selectedNode} engine={engine} />
+            ) : selectedNode?.vectorPath ? (
+              <VectorPathProperties key={selectedNode.id} node={selectedNode} engine={engine} />
             ) : selectedNode ? (
               <NodeProperties
                 key={selectedNode.id}
@@ -1395,7 +1409,7 @@ function EditorWorkspace({
                   </div>
                   {nodes.length === 2 &&
                     state.selection.length === 2 &&
-                    nodes.every((node) => node.kind !== 'freehand') && (
+                    nodes.every((node) => node.kind !== 'freehand' && !node.vectorPath) && (
                       <button
                         className="button full"
                         onClick={() => run(() => engine.connect(nodes[0].id, nodes[1].id, relation))}
@@ -1462,6 +1476,33 @@ function EditorWorkspace({
           }
         }}
       />
+      <input
+        ref={vectorFile}
+        type="file"
+        accept={vectorImageAccept}
+        aria-label="选择矢量导入图片"
+        hidden
+        onChange={async ({ currentTarget: input }) => {
+          const source = input.files?.[0]
+          input.value = ''
+          if (!source || busy || externalBusy || !lease.writable) return
+          setBusy('正在转换可编辑路径…')
+          try {
+            const { readVectorImage } = await import('../persistence/vector-import')
+            const plan = await readVectorImage(source)
+            engine.flushEdit()
+            if (onRequestImport) onRequestImport(plan)
+            else {
+              setImportPlan(plan)
+              setModal('import')
+            }
+          } catch (error) {
+            notify(error instanceof Error ? error.message : '图片导入失败')
+          } finally {
+            setBusy('')
+          }
+        }}
+      />
       {storageOpen && (
         <RecoveryDialog
           sourceRepository={autosave.repo}
@@ -1480,7 +1521,7 @@ function EditorWorkspace({
       )}
       {busy && (
         <div className="busy-overlay" role="status">
-          正在恢复，请稍候…
+          {busyMessage}
         </div>
       )}
       {toast && (

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { classNavigabilitySchema } from '../core/model'
 import { canConnect } from '../core/uml'
 import { readDraftJson } from './structured-draft'
 
@@ -55,6 +56,7 @@ const relation = z
     source: id,
     target: id,
     label: z.string().trim().max(300).optional(),
+    navigability: classNavigabilitySchema.optional(),
     sourceRole: z.string().trim().min(1).max(100).optional(),
     targetRole: z.string().trim().min(1).max(100).optional(),
     sourceMultiplicity: z.string().trim().min(1).max(40).optional(),
@@ -145,6 +147,8 @@ export function validateClassSpec(input: unknown): ClassSpec {
     const hasWhole = r.kind === 'aggregation' || r.kind === 'composition'
     if (hasWhole !== (r.wholeEnd !== undefined))
       throw Error(`${where}：聚合或组合必须用 wholeEnd 指定整体端，其他关系无需填写。`)
+    if (r.navigability !== undefined && r.kind !== 'association')
+      throw Error(`${where}：可导航方向用于普通关联。`)
     const association = hasWhole || r.kind === 'association'
     for (const end of ['source', 'target'] as const) {
       const value = r[`${end}Multiplicity`]

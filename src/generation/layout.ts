@@ -17,41 +17,54 @@ export function dimensions(name: string, actor = false) {
   }
 }
 
-export function layoutUseCaseGroups(spec: UseCaseSpec): Omit<Layout, 'boundary'> | undefined {
+export function layoutUseCaseGroups(
+  spec: UseCaseSpec,
+  compact = false,
+): Omit<Layout, 'boundary'> | undefined {
   const dependencies = spec.relations.flatMap(({ kind, source, target }) => {
     if (kind === 'include') return [{ parent: source, child: target }]
     if (kind === 'extend') return [{ parent: target, child: source }]
     return []
   })
-  if (!dependencies.length) return undefined
+  if (!dependencies.length && !compact) return undefined
 
   const associations = spec.relations.filter(({ kind }) => kind === 'association')
   const owner = (id: string) => {
-    const index = spec.actors.findIndex((actor) => associations.some((r) => r.source === actor.id && r.target === id))
+    const index = spec.actors.findIndex((actor) =>
+      associations.some((r) => r.source === actor.id && r.target === id),
+    )
     return index < 0 ? spec.actors.length : index
   }
   const ordered = spec.usecases.toSorted((a, b) => owner(a.id) - owner(b.id))
-  const roots = ordered.filter(({ id }) => owner(id) < spec.actors.length || !dependencies.some(({ child }) => child === id))
+  const roots = ordered.filter(
+    ({ id }) => owner(id) < spec.actors.length || !dependencies.some(({ child }) => child === id),
+  )
   const claimed = new Set(roots.map(({ id }) => id))
   const actors = spec.actors.map(({ id, name }) => ({ id, x: 50, y: 0, ...dimensions(name, true) }))
-  const firstColumn = Math.max(...actors.map(({ x, width }) => x + width)) + 160
+  const firstColumn = Math.max(...actors.map(({ x, width }) => x + width)) + (compact ? 98 : 160)
   const usecases: Placement[] = []
-  const gap = 48
+  const gap = compact ? 20 : 48
+  let nextSecondary = 60
 
   // Assign each secondary use case to one group for placement. Shared references still use the same node.
   function place(id: string, depth: number, top: number): number {
     const size = dimensions(ordered.find((item) => item.id === id)!.name)
     const children = dependencies.filter((r) => r.parent === id).map((r) => r.child)
-    let bottom = top
+    const independent = compact && depth === 0
+    const span = children.filter((child) => !claimed.has(child)).length * (size.height + gap) - gap
+    const start = independent ? Math.max(nextSecondary, top + (size.height - span) / 2) : top
+    let bottom = start
     for (const child of children) {
       if (claimed.has(child)) continue
       claimed.add(child)
       bottom = place(child, depth + 1, bottom) + gap
     }
-    const height = Math.max(size.height, bottom - top - gap)
+    if (independent && bottom > start) nextSecondary = bottom
+    const height = independent ? size.height : Math.max(size.height, bottom - top - gap)
     usecases.push({
-      id, ...size,
-      x: firstColumn + depth * 440 + (240 - size.width) / 2,
+      id,
+      ...size,
+      x: firstColumn + depth * (compact ? 320 : 440) + (240 - size.width) / 2,
       y: top + (height - size.height) / 2,
     })
     return top + height
@@ -66,7 +79,9 @@ export function layoutUseCaseGroups(spec: UseCaseSpec): Omit<Layout, 'boundary'>
 
   const positions = new Map(usecases.map((item) => [item.id, item]))
   const preferred = actors.map((actor) => {
-    const cases = associations.filter(({ source }) => source === actor.id).map(({ target }) => positions.get(target)!)
+    const cases = associations
+      .filter(({ source }) => source === actor.id)
+      .map(({ target }) => positions.get(target)!)
     const centers = cases.map((item) => item.y + item.height / 2)
     return { actor, center: centers.length ? (Math.min(...centers) + Math.max(...centers)) / 2 : top / 2 }
   })

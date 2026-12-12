@@ -65,7 +65,7 @@ function labelSize(edge: DiagramEdge) {
   const lines = wrapLabel(edge.label ?? '', edge.labelWrapWidth ?? 260, fontSize)
   return {
     width: Math.max(...lines.map((line) => textWidth(line, fontSize))),
-    height: lines.length * Math.round(fontSize * 1.42),
+    height: fontSize + (lines.length - 1) * fontSize * 17 / 12,
   }
 }
 
@@ -164,7 +164,9 @@ export function positionSequenceMessage(
       distance: previous?.labelPosition.distance ?? 0.5,
       offset: self
         ? -(label.width / 2 + 13)
-        : (center(source) > center(destination) ? 1 : -1) * (label.height / 2 + 9),
+        : (center(source) > center(destination) ? 1 : -1) *
+          (previous && previous.label === edge.label && previous.source !== previous.target
+            ? Math.abs(previous.labelPosition.offset) : label.height / 2 + 9),
     }
 
   let lower = min
@@ -174,13 +176,13 @@ export function positionSequenceMessage(
     const operand = scope.find(({ fragment }) => fragment === node.id)?.operand
     if (operand) {
       const left = [source, destination].toSorted((a, b) => center(a) - center(b))[0]
-      let x = Math.min(node.x, left.x - 26)
+      let x = left.x >= node.x ? node.x : left.x - 26
       const guardWidth = textWidth(`[${node.fragment!.guard}]`, node.style.fontSize)
       if (x < node.x && guardWidth <= 180) x = Math.min(x, center(left) - 88 - guardWidth - 12)
       const right = Math.max(
         node.x + node.width,
-        source.x + source.width + 26,
-        destination.x + destination.width + 26,
+        source.x + source.width,
+        destination.x + destination.width,
         self ? center(source) + 52 + label.width + 26 : 0,
       )
       if (x !== node.x || right !== node.x + node.width) {
@@ -207,11 +209,13 @@ export function positionSequenceMessage(
   const index = slot < 0 ? others.length : slot
   const before = others[index - 1]
   const after = others[index]
-  const clearance = (next: DiagramEdge) => Math.max(24, labelSize(next).height + 18)
+  const clearance = (next: DiagramEdge) => Math.max(24, labelSize(next).height / 2 +
+    (next.source === next.target ? 0 : Math.abs(next.labelPosition.offset)) + 4)
   if (before) lower = Math.max(lower, messageBottom(before) + clearance(edge))
   const loop = self ? SEQUENCE.selfHeight : 0
   const nextY = after?.messageY ?? Infinity
-  const high = Math.min(upper - loop - 18, nextY - loop - (after ? clearance(after) : 0))
+  const frameClearance = 6
+  const high = Math.min(upper - loop - frameClearance, nextY - loop - (after ? clearance(after) : 0))
   edge.messageY =
     previous?.messageY !== undefined && previous.messageY >= lower && previous.messageY <= high
       ? previous.messageY
@@ -219,7 +223,7 @@ export function positionSequenceMessage(
   if (edge.messageY > high) {
     const cut = Math.min(nextY, upper)
     const latestBottom = edge.messageY + loop
-    const gap = Math.max(after ? latestBottom + clearance(after) - nextY : 0, latestBottom + 18 - upper)
+    const gap = Math.max(after ? latestBottom + clearance(after) - nextY : 0, latestBottom + frameClearance - upper)
     openSequenceGap(doc, cut, Math.ceil(gap), edge.id)
   }
   extendSequenceLifelines(doc, [edge])

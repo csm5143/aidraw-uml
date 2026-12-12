@@ -1,3 +1,5 @@
+import { renderSvg } from '../export/export'
+import { inspectPaper, thesisFigureFit } from '../export/paper-export'
 import { crossesNode } from '../core/checks'
 import { compileActivity } from './activity-compile'
 import { type ActivitySpec, END, validateActivity } from './activity-spec'
@@ -10,6 +12,7 @@ import { compileState } from './state-compile'
 import { STATE_LIMITS, validateStateSpec } from './state-spec'
 import { compileClass } from './class-compile'
 import { validateClassSpec } from './class-spec'
+import { deduplicateClassDraft } from './class-source'
 import { compileComponent, validateComponentDraft } from './component-draft'
 import { compileDeployment, validateDeploymentDraft } from './deployment-draft'
 import { compilePackage, validatePackageDraft } from './package-draft'
@@ -17,6 +20,7 @@ import { compileObject, validateObjectDraft } from './object-draft'
 import { compileCommunication, validateCommunicationDraft } from './communication-draft'
 import { compileProfile, validateProfileDraft } from './profile-draft'
 import { compileComposite, validateCompositeDraft } from './composite-draft'
+import { fitUseCasePaper } from './usecase-paper-layout'
 
 function quality(candidate: Candidate) {
   const { document, warnings } = candidate
@@ -138,7 +142,9 @@ export function compileAiUseCases(input: unknown) {
       yield () => compileSpec({ ...spec, actors }, undefined, false)
     }
   }
-  return bestLayout(compileSpec(spec, undefined, false), alternatives())
+  const candidate = bestLayout(compileSpec(spec, undefined, false), alternatives())
+  const paper = fitUseCasePaper(candidate.document)
+  return paper ? { document: paper.document, warnings: [...new Set([...candidate.warnings, ...paper.warnings])] } : candidate
 }
 
 function orderedSteps(spec: ActivitySpec, reverse: boolean) {
@@ -218,42 +224,63 @@ export function compileAiState(input: unknown) {
 }
 
 export function compileAiClass(input: unknown) {
-  const spec = validateClassSpec(input)
-  function* alternatives() {
-    const relations = spec.relations.toReversed()
-    yield () => compileClass({ ...spec, relations })
-    yield () => compileClass({ ...spec, classifiers: spec.classifiers.toReversed() })
-    if (spec.classifiers.length > 20 || spec.relations.length > 24) return
-    const degree = (id: string) => spec.relations.filter((r) => r.source === id || r.target === id).length
-    const byDegree = spec.classifiers.toSorted((a, b) => degree(b.id) - degree(a.id))
-    yield () => compileClass({ ...spec, classifiers: byDegree })
-    if (byDegree.length >= 10) {
-      const neighbors = new Map(byDegree.map(({ id }) => [id, new Set<string>()]))
-      for (const { source, target } of spec.relations) {
-        neighbors.get(source)!.add(target)
-        neighbors.get(target)!.add(source)
+  const spec = deduplicateClassDraft(validateClassSpec(input))
+  const adjacency = new Map(spec.classifiers.map(({ id }) => [id, new Map<string, number>()]))
+  for (const { kind, source, target } of spec.relations) {
+    if (source === target) continue
+    const weight = kind === 'dependency' ? 1 : kind === 'generalization' || kind === 'realization' ? 4 : 3
+    for (const [from, to] of [[source, target], [target, source]])
+      adjacency.get(from)!.set(to, (adjacency.get(from)!.get(to) ?? 0) + weight)
+  }
+  const strength = (id: string) => [...adjacency.get(id)!.values()].reduce((sum, weight) => sum + weight, 0)
+  const ordered = new Set<string>()
+  for (const { id } of spec.classifiers.toSorted((a, b) => strength(b.id) - strength(a.id))) {
+    if (ordered.has(id)) continue
+    const queue = [id]
+    ordered.add(id)
+    for (const current of queue)
+      for (const [neighbor] of [...adjacency.get(current)!].sort((a, b) => b[1] - a[1])) {
+        if (ordered.has(neighbor)) continue
+        ordered.add(neighbor)
+        queue.push(neighbor)
       }
-      const ordered = new Set<string>()
-      for (const { id } of byDegree) {
-        if (ordered.has(id)) continue
-        const queue = [id]
-        ordered.add(id)
-        for (const current of queue)
-          for (const adjacent of neighbors.get(current)!)
-            if (!ordered.has(adjacent)) {
-              ordered.add(adjacent)
-              queue.push(adjacent)
-            }
-      }
-      const classifiers = [...ordered].map((id) => byDegree.find((item) => item.id === id)!)
-      yield () => compileClass({ ...spec, classifiers }, 3)
-      yield () => compileClass({ ...spec, classifiers, relations }, 5)
-    }
-    for (let i = 1; i <= Math.min(4, spec.classifiers.length - 1); i++) {
-      yield () => compileClass({ ...spec, classifiers: [...byDegree.slice(i), ...byDegree.slice(0, i)] })
+  }
+  const clustered = [...ordered]
+  const score = ({ document }: Candidate) => {
+    const { width, height, layout } = renderSvg(document, {}, { collectLayout: true, paperWidthMm: thesisFigureFit.widthMm })
+    const widthMm = Math.min(thesisFigureFit.widthMm, thesisFigureFit.heightMm * width / height)
+    const paper = inspectPaper(document, layout!, width, { ...thesisFigureFit, widthMm })
+    const route = measureAiRoutes(document)
+    return [
+      document.edges.filter((edge) => crossesNode(document, edge)).length,
+      route.overlap,
+      paper.crowding.filter(({ kind }) => kind === '文字遮挡').length,
+      route.crossings,
+      -Number(paper.smallest ?? 0),
+    ]
+  }
+  let best = compileClass(spec)
+  let quality = score(best)
+  const columns = Math.min(4, Math.ceil(Math.sqrt(spec.classifiers.length)))
+  const variants = [
+    () => compileClass(spec, columns, true, clustered),
+    () => compileClass(spec, columns, true),
+    () => compileClass({ ...spec, relations: spec.relations.toReversed() }, columns, true, clustered),
+    () => compileClass({ ...spec, relations: spec.relations.toReversed() }),
+    () => compileClass(spec, undefined, false, spec.classifiers.map(({ id }) => id).reverse()),
+    ...(columns > 2 ? [() => compileClass(spec, columns - 1, true, clustered), () => compileClass(spec, columns - 1, true)] : []),
+    ...(spec.classifiers.length >= 7 && columns < 4 ? [() => compileClass(spec, columns + 1, true, clustered)] : []),
+  ]
+  for (const build of variants) {
+    const alternative = build()
+    const next = score(alternative)
+    if (improves(next, quality)) {
+      best = alternative
+      quality = next
     }
   }
-  return refineStructuralRoutes(bestLayout(compileClass(spec), alternatives()))
+  const refined = refineStructuralRoutes(best)
+  return refined === best || !improves(score(refined), quality) ? best : refined
 }
 
 export function compileAiComponent(input: unknown) {

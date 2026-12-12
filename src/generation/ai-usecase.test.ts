@@ -454,7 +454,7 @@ describe('AI drafting contracts and provider usage', () => {
     },
   )
 
-  it('uses low-cost JSON mode on DeepSeek first and records usage on both attempts', async () => {
+  it('keeps low-cost JSON mode for an empty DeepSeek completion and records both attempts', async () => {
     const call = provider(
       Response.json({
         choices: [{ message: { content: ' ' }, finish_reason: 'stop' }],
@@ -474,13 +474,13 @@ describe('AI drafting contracts and provider usage', () => {
       response_format: { type: 'json_object' },
     })
     expect(JSON.parse(String(call.mock.calls[1][1]?.body))).toMatchObject({
-      thinking: { type: 'enabled' },
-      reasoning_effort: 'low',
+      thinking: { type: 'disabled' },
+      response_format: { type: 'json_object' },
     })
     expect(report).toHaveBeenNthCalledWith(1, expect.objectContaining({ inputTokens: 200, outputTokens: 35 }))
     expect(report).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ inputTokens: 250, outputTokens: 170 }),
+      expect.objectContaining({ inputTokens: 250, outputTokens: 170, retryCause: 'format' }),
     )
   })
 

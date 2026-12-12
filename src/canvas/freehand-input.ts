@@ -121,7 +121,7 @@ export class FreehandInput {
       const stroke = this.stroke
       if (!stroke) return
       const { width, brush, color = 'var(--wb-drawing-line, #30323b)' } = stroke.style
-      const { d, filled } = inkPath(stroke.points, width, brush)
+      const { d, filled } = inkPath(stroke.points, width, brush, stroke.style.kind)
       const { a, b, c, d: sy, e, f } = this.graph.matrix()
       this.path.setAttribute('transform', `matrix(${a} ${b} ${c} ${sy} ${e} ${f})`)
       this.path.setAttribute('d', d)

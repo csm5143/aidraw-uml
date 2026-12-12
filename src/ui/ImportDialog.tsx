@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ImportPlan } from '../persistence/import'
 import { ImportCommittedError } from '../persistence/import'
 import { diagramDefinitions } from '../core/uml'
+import { renderSvg } from '../export/export'
 import { useDialogExit } from './useDialogExit'
 
 export function ImportDialog({
@@ -29,6 +30,12 @@ export function ImportDialog({
   }
   const full = count !== undefined && count + plan.documents.length > 100
   const tabsFull = plan.kind === 'single' && tabs !== undefined && tabs >= 5
+  const vectorPreview = useMemo(() => {
+    const [doc] = plan.documents
+    if (plan.kind !== 'single' || !doc?.nodes.length || !doc.nodes.every((node) => node.vectorPath)) return
+    // Preview exactly what will be saved, without displaying the uploaded SVG directly.
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(renderSvg(doc).svg)
+  }, [plan])
   useEffect(() => {
     const prior = document.activeElement as HTMLElement
     dialog.current?.querySelector<HTMLElement>('button')?.focus()
@@ -84,6 +91,7 @@ export function ImportDialog({
             图纸库：{count} → {count + plan.documents.length} / 100
           </p>
         )}
+        {vectorPreview && <img className="vector-import-preview" src={vectorPreview} alt="矢量路径预览" />}
         <div className="import-list">
           {plan.documents.map((d, i) => (
             <div key={i}>
@@ -92,7 +100,9 @@ export function ImportDialog({
                 {diagramDefinitions[d.diagramType].name} · v{d.schemaVersion}
               </span>
               <small>
-                {d.nodes.length} 个图形 · {d.edges.length} 条关系
+                {vectorPreview
+                  ? `${d.nodes.length} 条可编辑路径`
+                  : `${d.nodes.length} 个图形 · ${d.edges.length} 条关系`}
               </small>
             </div>
           ))}

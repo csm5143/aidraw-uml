@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { chatTarget, type ChatDiagram } from './ai-chat-target'
+import { chatTarget, shouldResolveChatScope, type ChatDiagram } from './ai-chat-target'
 
 const activity = { id: 'a', kind: 'activity', title: '审批流程' } satisfies ChatDiagram
 const another = { id: 'b', kind: 'activity', title: '复核流程' } satisfies ChatDiagram
@@ -9,6 +9,9 @@ describe('coursework chat targets', () => {
   it('keeps explicit creation separate from editing a saved drawing', () => {
     expect(chatTarget('再按同一份材料画时序图', [activity], activity)).toEqual({ action: 'new' })
     expect(chatTarget('根据附件画报修活动图', [activity], activity)).toEqual({ action: 'new' })
+    const prompt = '对照现有审批流程，生成一张普通流程图'
+    expect(chatTarget(prompt, [activity, sequence], activity)).toEqual({ action: 'new' })
+    expect(shouldResolveChatScope(prompt, [activity, sequence])).toBe(false)
     expect(chatTarget('把活动图里审核结果改一下', [activity], sequence)).toEqual({
       action: 'target',
       diagram: activity,

@@ -7,6 +7,9 @@ import { compositeComponentReferenceSchema } from './composite-draft'
 import { existingUseCaseDraftSchema } from './existing-draft'
 import { AI_PROMPT_LIMIT } from './ai-usecase'
 import { localCanvasSchema } from './ai-local-edit'
+import { vectorViewSchema } from './vector-edit'
+import { avatarRequest } from './avatar-spec'
+import { freeArtRequest } from './free-art'
 import { aiMemoryBatchSchema, aiMemorySchema, ruleRevisionSchema } from './ai-memory'
 import { collectionPlanSchema, collectionRepliesSchema } from './ai-collection'
 import { activityExitsSchema } from './activity-exits'
@@ -127,9 +130,17 @@ export type CrossDiagramAnswer = z.infer<typeof crossDiagramAnswerSchema>
 export const aiChatRequestSchema = z
   .object({
     mode: z.literal('chat'),
+    vectorView: vectorViewSchema.optional(),
+    avatar: avatarRequest.optional(),
+    freeArt: freeArtRequest.optional(),
     activityExits: activityExitsSchema.optional(),
     draftChecks: draftChecksSchema.optional(),
     critique: z.enum(['drawing', 'selection']).optional(),
+    awaitingAnswer: z.literal(true).optional(),
+    taskHistory: z.object({
+      sources: aiMemoryBatchSchema.optional(),
+      blocked: z.literal(true).optional(),
+    }).strict().optional(),
     coreScope: z.string().trim().min(1).max(180).optional(),
     retiredRules: z.array(ruleRevisionSchema).max(32).optional(),
     routing: z.object({
@@ -138,7 +149,7 @@ export const aiChatRequestSchema = z
         id: z.string().min(1).max(100), title: z.string().min(1).max(100),
         kind: z.enum([...AI_DIAGRAM_KINDS, 'free']),
       }).strict()).min(1).max(8),
-    }).strict().optional(),
+    }).strict().or(z.object({ drawing: z.literal(true) }).strict()).optional(),
     collectionMode: z.enum(['plan', ...AI_DIAGRAM_KINDS]).optional(),
     collectionReplies: collectionRepliesSchema.optional(),
     collectionSources: z.array(aiTextAttachmentSchema).max(AI_ATTACHMENT_COUNT).optional(),
@@ -161,9 +172,12 @@ export const aiChatRequestSchema = z
         scopeId: z.string().min(1).max(100).optional(),
         checkpoint: aiMemorySchema.optional(),
         batch: aiMemoryBatchSchema.optional(),
+        pressureBatch: aiMemoryBatchSchema.optional(),
+        recalled: aiMemoryBatchSchema.optional(),
       })
       .strict()
-      .refine(({ checkpoint, batch }) => !checkpoint || !batch || batch[0].id > checkpoint.through)
+      .refine(({ checkpoint, batch, pressureBatch }) => !checkpoint ||
+        [batch, pressureBatch].every((candidate) => !candidate || candidate[0].id > checkpoint.through))
       .optional(),
     crossDiagram: crossDiagramRequestSchema.optional(),
     objectClassReference: objectClassReferenceSchema.optional(),
@@ -177,6 +191,7 @@ export const aiChatRequestSchema = z
         draft: existingUseCaseDraftSchema.optional(),
         canvas: localCanvasSchema.optional(),
         pending: z.boolean().optional(),
+        elementTarget: z.string().min(1).max(100).optional(),
         unpublished: z.boolean().optional(),
       })
       .strict()
@@ -208,6 +223,16 @@ export const aiChatRequestSchema = z
   })
   .strict()
   .refine(({ prompt, attachments }) => !!prompt || attachments.length > 0)
+  .refine(request => !request.routing || !('drawing' in request.routing) ||
+    (!request.history.length && request.prompt.length <= 600 &&
+      Object.keys(request).every(key => ['mode', 'prompt', 'history', 'attachments', 'routing'].includes(key))))
+  .refine(request => !request.freeArt || (!request.attachments.length && !request.history.length &&
+    Object.keys(request).every(key => ['mode', 'prompt', 'history', 'attachments', 'freeArt'].includes(key))))
+  .refine(({ avatar, vectorView, current, routing, critique, crossDiagram, collectionMode, attachments, memoryContext, preview }) =>
+    !avatar || (!vectorView && !current && !routing && !critique && !crossDiagram && !collectionMode &&
+      !attachments.length && !memoryContext && !preview))
+  .refine(({ vectorView, current, routing, critique, crossDiagram, collectionMode, attachments, memoryContext, preview }) =>
+    !vectorView || (!current && !routing && !critique && !crossDiagram && !collectionMode && !attachments.length && !memoryContext && !preview))
   .refine(
     ({ newAttachmentCount, attachments }) =>
       newAttachmentCount === undefined || newAttachmentCount <= attachments.length,
@@ -222,6 +247,8 @@ export const aiChatRequestSchema = z
       (!collectionReplies && !collectionSources) || (!!collectionMode && collectionMode !== 'plan'),
   )
   .refine(({ current }) => !current?.unpublished || (!!current.canvas && !!current.pending))
+  .refine(({ current, critique, preview }) => !current?.elementTarget || (!!current.canvas && !critique && !preview &&
+    [...current.canvas.document.nodes, ...current.canvas.document.edges].some(({ id }) => id === current.elementTarget)))
   .refine(({ critique, current, crossDiagram, collectionMode }) =>
     !critique || (!!current?.canvas && !crossDiagram && !collectionMode &&
       (critique !== 'selection' || selectionOf(current.canvas.document, current.canvas.selected).length > 0)),
@@ -231,6 +258,11 @@ export const aiChatRequestSchema = z
   )
 export type AiChatRequest = z.infer<typeof aiChatRequestSchema>
 
+export const drawingRouteSchema = z.object({
+  action: z.literal('drawingRoute'),
+  intent: z.enum(['illustration', 'ordinary']),
+}).strict()
+
 export const aiRouteDecisionSchema = z.object({
   action: z.literal('route'),
   intent: z.enum(['ordinary', 'critique', 'checkMultiple', 'editMultiple', 'choose']),
@@ -239,7 +271,11 @@ export const aiRouteDecisionSchema = z.object({
 
 const singleChatAnswerSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('question'), message: z.string().trim().min(1).max(500) }).strict(),
-  z.object({ action: z.literal('reply'), message: z.string().trim().min(1).max(1200) }).strict(),
+  z.object({
+    action: z.literal('reply'),
+    message: z.string().trim().min(1).max(1200),
+    elementRefs: z.array(z.string().min(1).max(100)).max(24).optional(),
+  }).strict(),
   z.object({ action: z.literal('dfdReview'), review: dfdFlowReviewSchema, coverageRequirements: courseworkRequirementsSchema.optional() }).strict(),
   critiqueAnswerSchema,
   z

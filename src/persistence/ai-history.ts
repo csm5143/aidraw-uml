@@ -1,7 +1,10 @@
 import { openDB, type DBSchema } from 'idb'
 import { newId } from '../core/model'
+import type { ElementClarification } from '../generation/ai-element-reference'
 import type { AiAttachment } from '../generation/ai-chat'
 import type { AiDiagramKind } from '../generation/ai-draft'
+import type { AvatarSpec } from '../generation/avatar-spec'
+import type { FreeArt } from '../generation/free-art'
 import type { Candidate } from '../generation/compile'
 import type { LocalCandidate } from '../generation/ai-local-edit'
 import type { AiMemory } from '../generation/ai-memory'
@@ -17,7 +20,9 @@ import type { ChatDiagram } from '../generation/ai-chat-target'
 import type { CourseworkRequirements } from '../generation/coursework-coverage'
 
 export type AiSinglePreview = { turnId: number } & (
-  | { mode: 'generate'; candidate: Candidate; kind: AiDiagramKind; referenceWarnings?: string[]; coverageWarnings?: string[]; coverageRequirements?: CourseworkRequirements; fillChanges?: LocalCandidate['changes'] }
+  | { mode: 'generate'; candidate: Candidate; kind: AiDiagramKind | 'free'; avatar?: AvatarSpec; freeArt?: FreeArt;
+      alternateArt?: { original: boolean; spec: FreeArt; candidate: Candidate }
+      referenceWarnings?: string[]; coverageWarnings?: string[]; coverageRequirements?: CourseworkRequirements; fillChanges?: LocalCandidate['changes'] }
   | { mode: 'edit'; candidate: LocalCandidate; base: Diagram }
 )
 
@@ -52,6 +57,8 @@ export type AiTurn = {
   crossResult?: AiCrossResult
   scopeId?: string
   question?: boolean
+  elementRefs?: string[]
+  elementClarification?: ElementClarification
   newDrawing?: boolean
   collectionQuestion?: boolean
   splitPlanning?: boolean

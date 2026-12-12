@@ -3,8 +3,8 @@ import { edgeCaption, edgeDiagramType, nodeDiagramType, umlDiagramTypes } from '
 import { wrapLabel } from './text'
 
 export function inspectUml(doc: Diagram): Issue[] {
-  if (doc.nodes.some((n) => n.kind === 'freehand'))
-    doc = { ...doc, nodes: doc.nodes.filter((n) => n.kind !== 'freehand') }
+  if (doc.nodes.some((n) => n.kind === 'freehand' || n.kind === 'vectorPath'))
+    doc = { ...doc, nodes: doc.nodes.filter((n) => n.kind !== 'freehand' && n.kind !== 'vectorPath') }
   if (doc.diagramType === 'free')
     return umlDiagramTypes.flatMap((diagramType) => {
       if (diagramType === 'component') {

@@ -1,7 +1,7 @@
 {
   "name": "aidraw-studio",
-  "version": "0.26.0",
-  "description": "An AI diagram workbench for editable UML, E-R, data flow, schematic, and flowchart diagrams with local MCP integration.",
+  "version": "0.27.0",
+  "description": "Open-source AI workbench for editable UML, E-R and data flow diagrams, flowcharts, and vector illustrations. Supports image tracing and local MCP integration.",
   "private": true,
   "workspaces": ["packages/mcp-server"],
   "type": "module",
@@ -24,11 +24,16 @@
     "pdfjs-dist": "^6.5.438",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "svgpath": "2.6.0",
     "tslib": "^2.8.1",
+    "vtracer-browser": "0.0.3",
     "zod": "^3.24.0"
   },
   "engines": {
     "node": ">=22.13.0"
+  },
+  "optionalDependencies": {
+    "@napi-rs/canvas": "1.1.1"
   },
   "devDependencies": {
     "@types/node": "24.19.2",

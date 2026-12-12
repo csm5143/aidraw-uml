@@ -178,7 +178,7 @@ export function inspectCourseworkCoverage(doc: Diagram, requirements: Coursework
       const incoming = doc.edges.filter((edge) => edge.kind === 'transition' && targets.some((node) => node.id === edge.target))
       const matching = incoming.filter((edge) => same(edge.trigger, event) || same(edge.effect, event))
       const candidates = matching.length ? matching : incoming
-      if (candidates.some((edge) => [edge.guard, edge.trigger, edge.effect].some((value) => value?.includes(condition)))) return []
+      if (matching.some((edge) => edge.guard?.includes(condition))) return []
       const [edge] = matching
       const conflicting = requirements.some((other) => other.kind === 'transitionGuard' &&
         same(other.target, target) && same(other.event, event) && !same(other.condition, condition))

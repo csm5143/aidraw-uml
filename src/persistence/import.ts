@@ -2,6 +2,8 @@ import { decodeDocument } from '../core/migrations'
 import type { Diagram } from '../core/model'
 import { z } from 'zod'
 
+export const vectorImageAccept = '.png,.jpg,.jpeg,.webp,.svg'
+
 export const collectionSchema = z
   .object({
     id: z.string().min(1).max(100),

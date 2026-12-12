@@ -253,3 +253,59 @@ it('repairs an orphaned use case once without changing the valid actor associati
   expect(result).toMatchObject({ action: 'generate', spec: { actors, relations, usecases: [main] } })
   expect(calls).toBe(2)
 })
+
+it.each([
+  ['画一张 E-R 图，参考现有用例图和活动图', false],
+  ['画一张活动图，架构图只供参考', false],
+  ['参考现有系统架构图，画一张普通流程图', false],
+  ['画活动图不要画类图', false],
+  ['画普通流程图还是活动图更合适？', false],
+  ['画一张数据流程图，依据系统架构图', false],
+  ['画一张普通流程图，生成报表后显示时序图缩略图', false],
+  ['画两张活动图，分别覆盖登记和销户', true],
+  ['生成 2 张 E-R 图，参考类图中的实体', true],
+  ['画一张活动图，另外画一张用例图', true],
+  ['画一张普通流程图，再画一张普通流程图', true],
+  ['画一套图，包含活动图和普通流程图', true],
+  ['请根据附件整套生成论文中的可编辑设计图。按原编号和标题逐张绘制。', true],
+  ['请根据附件整套生成论文中的可编辑设计图。界面截图留给原件。', true],
+  ['如何整套生成论文里的图？', false],
+])('routes %s to the requested number of drawings', (prompt, expected) => {
+  expect(wantsCollection(prompt)).toBe(expected)
+})
+
+it('keeps the exact count for two drawings of the same type', () => {
+  const input = {
+    action: 'planCollection',
+    title: '借还系统',
+    facts: '',
+    tasks: [
+      { kind: 'activity', title: '借出活动图', requirements: '先提交资料。' },
+      { kind: 'activity', title: '归还活动图', requirements: '归还时需要验收。' },
+      { kind: 'class', title: '设备类图', requirements: '设备有编号。' },
+    ],
+  }
+  const prompt = '画两张活动图，分别覆盖借出和归还，参考类图里的设备名称。'
+  expect(readCollectionPlan(input, prompt).tasks.map(({ title }) => title)).toEqual(['借出活动图', '归还活动图'])
+  expect(() => readCollectionPlan({ ...input, tasks: input.tasks.slice(0, 1) }, prompt)).toThrow('2 张')
+  expect(readCollectionPlan(input, '画设备类图和活动图，参考多份业务表。').tasks.map(({ kind }) => kind))
+    .toEqual(['class', 'activity'])
+})
+
+it('uses the smaller single-activity prompt when other diagrams are cited inline', async () => {
+  const call = vi.fn<typeof fetch>(async (_url, init) => {
+    const { messages } = JSON.parse(String(init?.body))
+    expect(messages[0].content).toContain('活动图')
+    expect(messages[0].content).not.toContain('usecase 对应 spec')
+    return Response.json({ choices: [{ message: { content: JSON.stringify(activitySamples[0]) } }] })
+  })
+  const result = await generateWithAi({
+    mode: 'chat',
+    prompt: '画一张送修活动图参考设备类图与用例图',
+    history: [],
+    attachments: [],
+  }, { baseUrl: 'https://model.example', apiKey: 'fixture', model: 'fixture' },
+  new AbortController().signal, call)
+  expect(result).toMatchObject({ action: 'generate', diagramType: 'activity' })
+  expect(call).toHaveBeenCalledOnce()
+})

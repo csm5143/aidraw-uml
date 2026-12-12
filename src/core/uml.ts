@@ -156,7 +156,7 @@ export function canConnect(
   kind: RelationKind,
   self = false,
 ): boolean {
-  if (a === 'freehand' || b === 'freehand') return false
+  if (a === 'freehand' || b === 'freehand' || a === 'vectorPath' || b === 'vectorPath') return false
   if (kind === 'flowArrow') return (type === 'flowchart' || type === 'free') && canConnectFlowchart(a, b, self)
   if (type === 'free') {
     if (kind === 'freeLine') return !self
@@ -296,7 +296,8 @@ export function validateUmlDocument(doc: Diagram) {
       const size = contentSize(n)
       if (n.height < size.height) throw Error('图形高度不足以显示完整内容')
     }
-    if (n.kind !== 'freehand' && !isTextAnnotation(n.kind) && !def.nodes.includes(n.kind))
+    if (n.kind !== 'freehand' && !(n.kind === 'vectorPath' && doc.diagramType === 'free') &&
+      !isTextAnnotation(n.kind) && !def.nodes.includes(n.kind))
       throw Error('图元与图纸类型不一致')
     if ((n.kind === 'gridTable') !== !!n.tableCells) throw Error('通用表格的单元格数据无效')
     if (n.href && n.kind !== 'hyperlink') throw Error('网址只能用于链接文字')
@@ -366,6 +367,7 @@ export function validateUmlDocument(doc: Diagram) {
     const a = doc.nodes.find((n) => n.id === e.source),
       b = doc.nodes.find((n) => n.id === e.target)
     if (a?.kind === 'freehand' || b?.kind === 'freehand') throw Error('自由笔迹不能作为连线端点')
+    if (a?.kind === 'vectorPath' || b?.kind === 'vectorPath') throw Error('矢量路径不能作为连线端点')
     if (e.pendingRelation) {
       if (
         e.kind !== 'freeLine' ||
@@ -379,6 +381,8 @@ export function validateUmlDocument(doc: Diagram) {
       continue
     }
     if (!def.relations.includes(e.kind)) throw Error('当前图种不支持此关系')
+    if (e.navigability && (e.kind !== 'association' || !a?.classifier || !b?.classifier))
+      throw Error('可导航方向用于类或接口间的普通关联')
     if (e.kind === 'freeLine') {
       if (e.messageY !== undefined) throw Error('自由线没有时序位置')
       continue
@@ -471,7 +475,7 @@ export function specialRoute(doc: Diagram, e: DiagramEdge): Point[] | null {
 export function routeString(points: Point[]) {
   return points.map((p, i) => `${i ? 'L' : 'M'} ${p.x} ${p.y}`).join(' ')
 }
-export function relationVisual(e: Pick<DiagramEdge, 'kind' | 'wholeEnd' | 'pendingRelation'>) {
+export function relationVisual(e: Pick<DiagramEdge, 'kind' | 'wholeEnd' | 'pendingRelation' | 'navigability'>) {
   const kind = e.pendingRelation ?? e.kind
   const dashed = [
     'include',
@@ -502,6 +506,8 @@ export function relationVisual(e: Pick<DiagramEdge, 'kind' | 'wholeEnd' | 'pendi
     diamond,
     filled: kind === 'composition' || kind === 'sync' || kind === 'profileExtension' || kind === 'flowArrow',
     whole: e.wholeEnd ?? 'source',
+    navigableSource: kind === 'association' && (e.navigability === 'source' || e.navigability === 'both'),
+    navigableTarget: kind === 'association' && (e.navigability === 'target' || e.navigability === 'both'),
     none,
   }
 }

@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
+import { generateWithAi } from '../../server/diagram-ai'
+import { compileAiDraft } from './ai-draft'
+import { inspectPaper, thesisFigureFit } from '../export/paper-export'
+import { measureAiRoutes } from './ai-route-checks'
 import equipment from '../../tests/fixtures/structured/v014-equipment-class-spec.json'
 import library from '../../tests/fixtures/structured/v014-library-class-spec.json'
 import { crossesNode } from '../core/checks'
 import { EditorEngine } from '../core/editor'
 import { pathPoints } from '../core/geometry'
-import { contentSize } from '../core/notation'
+import { contentSize, nodeParts } from '../core/notation'
 import { decodeDocument } from '../core/migrations'
 import { emptyDiagram, type Diagram } from '../core/model'
 import { relationVisual } from '../core/uml'
@@ -191,4 +195,69 @@ describe('class draft', () => {
       await workspace.dispose()
     }
   })
+})
+
+it('grounds AI class multiplicities and the interface relationship in the supplied text', async () => {
+  const model = {
+    title: '订单领域类图',
+    classifiers: [
+      { id: 'u', kind: 'class', name: '用户' },
+      { id: 'o', kind: 'class', name: '订单', attributes: [{ name: 'total', type: 'Decimal' }],
+        operations: [{ name: 'getTotal' }, { name: '确认收货' }, { name: '确认收货' }, { name: 'ship' }, { name: 'Ship' }] },
+      { id: 'p', kind: 'interface', name: '支付渠道' },
+      { id: 'c', kind: 'class', name: '银行卡渠道' },
+    ],
+    relations: [
+      { kind: 'association', source: 'o', target: 'u', eachSourceHasTargets: '0..*', eachTargetHasSources: '1', label: '关联' },
+      { kind: 'dependency', source: 'c', target: 'p', label: '依赖' },
+    ],
+  }
+  const provider = vi.fn(async () => Response.json({
+    choices: [{ message: { content: JSON.stringify(model) }, finish_reason:'stop' }],
+  }))
+  const answer = await generateWithAi({
+    mode: 'chat', collectionMode:'class',
+    prompt: '画订单领域类图。每个用户可以创建多笔订单，每笔订单只属于一个用户。银行卡渠道实现支付渠道。',
+    history: [], attachments: [],
+  }, { baseUrl:'https://model.example', apiKey:'fixture', model:'fixture' }, new AbortController().signal, provider)
+  const spec = 'spec' in answer && validateClassSpec(answer.spec)
+  expect(spec && spec.relations).toEqual([
+    { kind: 'association', source: 'o', target: 'u', sourceMultiplicity: '0..*', targetMultiplicity: '1', label: undefined },
+    { kind: 'realization', source: 'c', target: 'p', sourceMultiplicity: undefined, targetMultiplicity: undefined, label: undefined },
+  ])
+  expect(spec && spec.classifiers.find((node) => node.id === 'o')?.operations.map(({ name }) => name)).toEqual(['确认收货', 'ship', 'Ship'])
+  expect(provider).toHaveBeenCalledTimes(1)
+})
+
+it('preserves distinct parallel roles and an editable open arrow on the named navigable end', () => {
+  const { document } = compileAiDraft('class', {
+    ...basic,
+    relations: [
+      connection('association', 'a', 'b', { navigability:'target', sourceMultiplicity:'0..*', targetRole:'买方', targetMultiplicity:'1' }),
+      connection('association', 'b', 'a', { navigability:'source', targetMultiplicity:'0..*', sourceRole:'买方', sourceMultiplicity:'1' }),
+      connection('association', 'a', 'b', { navigability:'target', targetRole:'卖方' }),
+    ],
+  })
+  expect(document.edges).toHaveLength(2)
+  const association = document.edges.find((edge) => edge.targetRole === '买方')!
+  const engine = new EditorEngine(decodeDocument(JSON.parse(JSON.stringify(document))))
+  engine.reverseEdge(association.id)
+  const reversed = engine.getSnapshot().document.edges.find(({ id }) => id === association.id)!
+  expect(reversed).toMatchObject({ source:association.target, navigability:'source', sourceRole:'买方', sourceMultiplicity:'1' })
+  expect(renderSvg(engine.getSnapshot().document).svg).toContain('marker-start="url(#arrow)"')
+  engine.undo()
+  expect(engine.getSnapshot().document.edges).toEqual(document.edges)
+  expect(nodeParts(document.nodes[0]).filter(({ tag }) => tag === 'path')).toHaveLength(0)
+})
+
+it('makes the library class diagram denser without obstructing its labels or merging its links', () => {
+  const { document } = compileAiDraft('class', library, { repairLayout: true })
+  const { width, height, layout } = renderSvg(document, {}, { collectLayout: true })
+  const report = inspectPaper(document, layout!, width, {
+    ...thesisFigureFit, widthMm:Math.min(thesisFigureFit.widthMm, thesisFigureFit.heightMm * width / height),
+  })
+  expect(report.smallest).toBeGreaterThan(5)
+  expect(report.crowding.filter(({ kind }) => kind === '文字遮挡')).toEqual([])
+  expect(measureAiRoutes(document).overlap).toBe(0)
+  expect(document.edges).toHaveLength(library.relations.length)
 })

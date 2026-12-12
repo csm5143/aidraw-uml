@@ -7,12 +7,27 @@ const metricLabel = /^[a-z][\w.-]{0,63}$/iu
 const label = (value: string | undefined) => (value && metricLabel.test(value) ? value : 'unknown')
 const duration = z.number().finite().nonnegative()
 const tokens = z.number().int().nonnegative().nullable()
+const tokenEstimate = z.number().int().nonnegative()
+const inputContext = z.object({
+  instructions: tokenEstimate, history: tokenEstimate, diagram: tokenEstimate,
+  evidence: tokenEstimate, latest: tokenEstimate, images: tokenEstimate, other: tokenEstimate,
+})
 const metricAttempt = z.object({
   ms: duration,
   inputTokens: tokens,
   outputTokens: tokens,
   outcome: z.enum(['valid', 'question', 'invalid-draft', 'provider-error']),
-  phase: z.enum(['initial', 'repair', 'final-repair', 'reasoned-repair', 'compact', 'er-key-review', 'image-review']),
+  phase: z.enum(['initial', 'repair', 'final-repair', 'reasoned-repair', 'compact', 'er-key-review', 'image-review', 'art-plan', 'art-detail', 'art-review']),
+  compactTrigger: z.enum(['token-budget', 'backlog']).optional(),
+  estimatedInputTokens: tokenEstimate.optional(),
+  inputContext: inputContext.optional(),
+  contextScope: z.enum(['selection', 'full', 'expanded']).optional(),
+  responseMode: z.enum(['reply', 'explain']).optional(),
+  historyScope: z.enum(['task', 'full']).optional(),
+  finishReason: z.enum(['stop', 'length', 'other']).optional(),
+  responseRecovery: z.enum(['envelope', 'control-characters']).optional(),
+  jsonErrorOffset: tokenEstimate.optional(),
+  retryCause: z.enum(['format', 'context']).optional(),
   errorCodes: z.array(z.string().regex(metricLabel)).optional(),
   repairMode: z.enum(['patch', 'full']).optional(),
 })
@@ -43,13 +58,32 @@ export async function recordAiMetric(directory: string, event: AiRequestMetric) 
     ms: event.ms,
     failureCode: event.failureCode && label(event.failureCode),
     attempts: event.attempts.map(
-      ({ phase, outcome, ms, inputTokens, outputTokens, repairMode, errorCodes }) => ({
+      ({ phase, outcome, ms, inputTokens, outputTokens, repairMode, errorCodes, compactTrigger, estimatedInputTokens,
+        inputContext, contextScope, responseMode, historyScope, finishReason, responseRecovery, jsonErrorOffset, retryCause }) => ({
         phase,
         outcome,
         ms,
         inputTokens,
         outputTokens,
         repairMode,
+        compactTrigger,
+        estimatedInputTokens,
+        inputContext: inputContext && {
+          instructions: inputContext.instructions,
+          history: inputContext.history,
+          diagram: inputContext.diagram,
+          evidence: inputContext.evidence,
+          latest: inputContext.latest,
+          images: inputContext.images,
+          other: inputContext.other,
+        },
+        contextScope,
+        responseMode,
+        historyScope,
+        finishReason,
+        responseRecovery,
+        jsonErrorOffset,
+        retryCause,
         errorCodes: errorCodes?.map(label),
       }),
     ),
@@ -79,6 +113,7 @@ export function summarizeAiMetrics(rows: AiRequestMetric[]) {
     ).length, repairs.length),
     patchValidation: rate(patches.filter(({ outcome }) => outcome === 'valid').length, patches.length),
     attemptOutcomes: counts(attempts.map(({ outcome }) => outcome)),
+    contextScopes: counts(attempts.flatMap(({ contextScope }) => contextScope ? [contextScope] : [])),
     attemptErrors: counts(attempts.flatMap(({ errorCodes }) => errorCodes ?? [])),
     requestErrors: counts(rows.flatMap(({ failureCode }) => (failureCode ? [failureCode] : []))),
     byIntent: counts(rows.map(({ intent }) => intent)),

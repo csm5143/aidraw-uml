@@ -92,6 +92,7 @@ const edgeFields = z
     guard: text.optional(),
     trigger: text.optional(),
     effect: text.optional(),
+    navigability: z.enum(['source', 'target', 'both', 'unspecified']).optional(),
     sourceRole: z.string().max(100).optional(),
     targetRole: z.string().max(100).optional(),
     sourceMultiplicity: z.string().max(40).optional(),
@@ -378,11 +379,13 @@ export const localCanvasSchema = z
   .refine((canvas) => JSON.stringify(semanticCanvas(canvas).document).length <= 480000)
 
 export function semanticCanvas({ document, selected }: { document: Diagram; selected: string[] }) {
-  const inkIds = new Set(document.nodes.filter((node) => node.kind === 'freehand').map(({ id }) => id))
-  return inkIds.size
+  const drawingIds = new Set(document.nodes
+    .filter((node) => node.kind === 'freehand' || node.kind === 'vectorPath')
+    .map(({ id }) => id))
+  return drawingIds.size
     ? {
-        document: { ...document, nodes: document.nodes.filter(({ id }) => !inkIds.has(id)) },
-        selected: selected.filter((id) => !inkIds.has(id)),
+        document: { ...document, nodes: document.nodes.filter(({ id }) => !drawingIds.has(id)) },
+        selected: selected.filter((id) => !drawingIds.has(id)),
       }
     : { document, selected }
 }
@@ -685,7 +688,7 @@ export function resolveNamedRename(prompt: string, { document, selected }: z.inf
   const next = name.safeParse(replacement)
   if (!next.success || (!explicitRename.test(command) && renameAsType.test(next.data))) return
   const matches = [
-    ...document.nodes.filter((node) => node.kind !== 'freehand' && node.label.trim() === label.trim())
+    ...document.nodes.filter((node) => node.kind !== 'freehand' && !node.vectorPath && node.label.trim() === label.trim())
       .map(({ id }) => ({ id, edge: false })),
     ...document.edges.filter((edge) => edge.label?.trim() === label.trim())
       .map(({ id }) => ({ id, edge: true })),
@@ -920,6 +923,7 @@ export function describeLocalCanvas(canvas: z.infer<typeof localCanvasSchema>, g
       guard: e.guard,
       trigger: e.trigger,
       effect: e.effect,
+      navigability: e.navigability,
       sourceRole: e.sourceRole,
       targetRole: e.targetRole,
       sourceMultiplicity: e.sourceMultiplicity,
@@ -1112,6 +1116,7 @@ function checkRelation(doc: Diagram, edge: DiagramEdge) {
       e.sourceMultiplicity || '',
       e.targetMultiplicity || '',
       e.wholeEnd ?? '',
+      e.navigability ?? '',
     ])
   if (!isSequenceRelation(edge.kind) && doc.edges.some((e) => e.id !== edge.id && key(e) === key(edge)))
     throw Error('修改会产生一条重复的关系。')
@@ -1137,6 +1142,7 @@ function patchRelation(doc: Diagram, edge: DiagramEdge, fields: z.infer<typeof e
     ...(type === 'class' && ['association', 'aggregation', 'composition'].includes(kind)
       ? ['sourceRole', 'targetRole', 'sourceMultiplicity', 'targetMultiplicity']
       : []),
+    ...(type === 'class' && kind === 'association' ? ['navigability'] : []),
     ...(['aggregation', 'composition'].includes(kind) ? ['wholeEnd'] : []),
   ]
   if (Object.keys(fields).some((key) => !permitted.includes(key)))
@@ -1166,11 +1172,14 @@ function patchRelation(doc: Diagram, edge: DiagramEdge, fields: z.infer<typeof e
       'sourceMultiplicity',
       'targetMultiplicity',
       'wholeEnd',
+      'navigability',
     ] as const)
       if (!permitted.includes(key)) delete edge[key]
   }
-  const { direction, pattern, ...metadata } = fields
+  const { direction, pattern, navigability, ...metadata } = fields
   Object.assign(edge, metadata)
+  if (navigability === 'unspecified') delete edge.navigability
+  else if (navigability) edge.navigability = navigability
   if (direction) edge.lineStyle = directedLineStyle(direction, pattern ?? edge.lineStyle?.pattern)
   else if (pattern && edge.lineStyle) edge.lineStyle = { ...edge.lineStyle, pattern }
   if (kind === 'erParticipation') {
@@ -1254,7 +1263,7 @@ export function buildLocalEdit(
   base: Diagram,
   raw: unknown,
   compareTo = base,
-  { removeObsoleteFlowNodes = false, prompt = '' } = {},
+  { removeObsoleteFlowNodes = false, prompt = '', keepLabelPositions = false } = {},
 ): LocalCandidate {
   const operations = localOperationsSchema.safeParse(raw)
   if (!operations.success) throw Error('改图操作的类型或字段有误。')
@@ -1393,6 +1402,7 @@ export function buildLocalEdit(
     }
     const node = find(doc.nodes, op.id, '图形')
     if (node.kind === 'freehand') throw Error('自由笔迹的修改请使用画布上的画笔属性')
+    if (node.vectorPath) throw Error('矢量路径请使用画布上的路径属性修改')
     if (op.type === 'removeNode') {
       if (
         !node.instance &&
@@ -1605,7 +1615,7 @@ export function buildLocalEdit(
     if (warning) layoutWarnings.push(warning)
   }
   if (doc.diagramType === 'state' && doc.edges.length <= 55 && doc.nodes.length <= 80) {
-    const keepPositions = /(?:保留|保持)(?:原有|原来|原先|原)?[^，。；\n]{0,30}(?:布局|排版|标注位置)|(?:布局|排版|标注位置)(?:保持)?不变/u.test(prompt)
+    const keepPositions = keepLabelPositions || /(?:保留|保持)(?:原有|原来|原先|原)?[^，。；\n]{0,30}(?:布局|排版|标注位置)|(?:布局|排版|标注位置)(?:保持)?不变/u.test(prompt)
     const labels = new Set([...touchedEdges].filter((id) => !positionedLabels.has(id) &&
       (!keepPositions || reroute.has(id) || !validated.edges.some((edge) => edge.id === id))))
     if (labels.size && positionStateTransitionCaptions(doc, labels))
@@ -1678,7 +1688,7 @@ export function buildLocalEdit(
   return { document, changes: describeChanges(original, document), warnings: [...new Set(warnings)] }
 }
 
-function describeChanges(before: Diagram, after: Diagram): Change[] {
+export function describeChanges(before: Diagram, after: Diagram): Change[] {
   const orderBefore = new Map(sequenceMessages(before).map(({ id }, index) => [id, index + 1]))
   const orderAfter = new Map(sequenceMessages(after).map(({ id }, index) => [id, index + 1]))
   const branchLabel = (doc: Diagram, e: DiagramEdge) =>

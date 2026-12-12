@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from 'vitest'
 import { generateWithAi } from '../../server/diagram-ai'
 import { compileAiDraft } from './ai-draft'
 import type { AiDiagramKind } from './ai-draft'
+import { thesisFigureFontWarning } from '../export/paper-export'
+import { compileSpec } from './compile'
+import { fitUseCasePaper } from './usecase-paper-layout'
 
 const config = { baseUrl: 'https://model.example', apiKey: 'test', model: 'test' }
 const provider = (...drafts: unknown[]) =>
@@ -13,6 +16,30 @@ const call = (kind: AiDiagramKind, prompt: string, fetch: ReturnType<typeof prov
 const specOf = (answer: Awaited<ReturnType<typeof call>>) => ('spec' in answer ? answer.spec : undefined)
 
 describe('论文图纸生成回归', () => {
+  it('compacts framed use-case groups for the thesis page without changing dependencies', () => {
+    const spec = {
+      specVersion: 1,
+      title: '档案管理系统用例图',
+      systemBoundary: true,
+      actors: [{ id: 'operator', name: '操作员' }],
+      usecases: Array.from({ length: 16 }, (_, i) => ({ id: `case-${i}`, name: `档案操作${i + 1}` })),
+      relations: Array.from({ length: 16 }, (_, i) => ({
+        kind: i < 9 ? 'association' : 'include',
+        source: i < 9 ? 'operator' : 'case-8',
+        target: `case-${i}`,
+      })),
+      assumptions: [],
+    }
+    const original = compileSpec(spec, 1).document
+    expect(thesisFigureFontWarning(original)).toMatch(/低于 6 pt/u)
+    const candidate = fitUseCasePaper(original)?.document
+    expect(candidate).toBeDefined()
+    const connections = ({ edges }: typeof original) =>
+      edges.map(({ id, source, target, kind }) => [id, source, target, kind])
+    expect(connections(candidate!)).toEqual(connections(original))
+    expect(thesisFigureFontWarning(candidate!)).toBeUndefined()
+  })
+
   it('uses the explicit table owner, field list, and primary key in an attribute diagram', async () => {
     const fetch = provider({
       title: '候选人属性图',

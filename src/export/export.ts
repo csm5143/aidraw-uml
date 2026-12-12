@@ -1,6 +1,7 @@
 import { edgeAnnotations, edgePathLengths } from '../core/annotations'
 import { communicationDirection } from '../core/communication'
 import { compositePortLabel, nodeParts, partsSvg, type Part } from '../core/notation'
+import { effectTree, effectSvg } from '../core/vector-effects'
 import { edgeDiagramType, specialRoute, relationVisual, routeString } from '../core/uml'
 import { clone, worldPosition, type Diagram, type DiagramNode, type Point } from '../core/model'
 import { downloadBlob, safeFilename } from '../persistence/storage'
@@ -31,7 +32,7 @@ const markerDefinitions = [
   '<marker id="diamond-filled" markerWidth="16" markerHeight="12" refX="1" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M 1 6 L 8 1 L 15 6 L 8 11 Z" fill="#454754" stroke="#454754"/></marker>',
   '<marker id="diamond-end" markerWidth="16" markerHeight="12" refX="15" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M 1 6 L 8 1 L 15 6 L 8 11 Z" fill="white" stroke="#454754"/></marker>',
   '<marker id="diamond-filled-end" markerWidth="16" markerHeight="12" refX="15" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M 1 6 L 8 1 L 15 6 L 8 11 Z" fill="#454754" stroke="#454754"/></marker>',
-  '<marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M 1 1 L 8 5 L 1 9" fill="none" stroke="#454754" stroke-width="1.3"/></marker>',
+  '<marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M 1 1 L 8 5 L 1 9" fill="none" stroke="#454754" stroke-width="1.3"/></marker>',
   '<marker id="generalization" markerWidth="14" markerHeight="14" refX="12" refY="7" orient="auto" markerUnits="userSpaceOnUse"><path d="M 1 1 L 12 7 L 1 13 Z" fill="#ffffff" stroke="#454754" stroke-width="1.3"/></marker>',
 ]
 
@@ -133,7 +134,7 @@ export function renderSvg(
   let top = Math.min(...bounds.map((b) => b.y), ...points.map((p) => p.y)) - 48
   let right = Math.max(...bounds.map((b) => b.x + b.width), ...points.map((p) => p.x)) + 48
   let bottom = Math.max(...bounds.map((b) => b.y + b.height), ...points.map((p) => p.y)) + 48
-  const shapes = renderOrder(doc.nodes).map((node) => {
+  const shapes = renderOrder(doc.nodes).map((node,index) => {
     const p = worldPosition(node, doc.nodes),
       x = p.x,
       y = p.y,
@@ -142,7 +143,10 @@ export function renderSvg(
     if (!['actor', 'usecase', 'boundary'].includes(node.kind)) {
       const parts = nodeParts(node, doc.nodes.some((child) => child.parentId === node.id), partPorts.has(node.parentId ?? ''))
       if (layout) layout.texts.push(...measureNodeText(node, parts, x, y))
-      const drawing = partsSvg(parts)
+      const effects = node.vectorPath?.effects ?? node.ink?.effects
+      const drawing = effects
+        ? effectSvg(effectTree(parts[0].attrs, effects, 'paint' + index))
+        : partsSvg(parts)
       const href = node.kind === 'hyperlink' && node.href ? webLink(node.href) : undefined
       const content = href ? `<a href="${escapeXml(href)}" target="_blank" rel="noopener noreferrer">${drawing}</a>` : drawing
       return `<g data-node-id="${escapeXml(node.id)}" transform="translate(${x} ${y})">${content}</g>`
@@ -240,9 +244,12 @@ export function renderSvg(
           .join('')
       : v.diamond
         ? ` marker-${v.whole === 'source' ? 'start' : 'end'}="url(#${markerId(`${v.filled ? 'diamond-filled' : 'diamond'}${v.whole === 'target' ? '-end' : ''}`)})"`
-        : v.none
-          ? ''
-          : ` marker-end="url(#${markerId(v.filled ? 'solid-arrow' : v.triangle ? 'generalization' : 'arrow')})"`
+        : (v.navigableSource || v.navigableTarget)
+          ? (v.navigableSource ? ` marker-start="url(#${markerId('arrow')})"` : '') +
+            (v.navigableTarget ? ` marker-end="url(#${markerId('arrow')})"` : '')
+          : v.none
+            ? ''
+            : ` marker-end="url(#${markerId(v.filled ? 'solid-arrow' : v.triangle ? 'generalization' : 'arrow')})"`
     const pathElement = globalThis.document?.createElementNS('http://www.w3.org/2000/svg', 'path')
     pathElement?.setAttribute('d', d)
     const { length, pointAt } = pathElement?.getTotalLength

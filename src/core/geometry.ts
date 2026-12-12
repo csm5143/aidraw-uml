@@ -53,6 +53,7 @@ export const minimumSize = (kind: DiagramNode['kind']) =>
                                 ? { width: 180, height: 120 }
                                 : { width: 48, height: 40 }
 export function minimumResizeSize(node: DiagramNode, nodes: DiagramNode[]) {
+  if (node.vectorPath) return { width: 1, height: 1 }
   if (node.kind === 'swimlaneGroup')
     return { width: node.width, height: groupMinimumHeight({ nodes } as Diagram, node) }
   const minimum = minimumSize(node.kind)
@@ -199,8 +200,9 @@ export function renderOrder(nodes: DiagramNode[]): DiagramNode[] {
         !isGroupingFrame(n.kind) &&
         n.kind !== 'fragment' &&
         n.kind !== 'lifeline' &&
-        n.kind !== 'freehand',
+        n.kind !== 'freehand' && n.kind !== 'vectorPath',
     ),
+    ...nodes.filter((n) => n.kind === 'vectorPath'),
     ...nodes.filter((n) => n.kind === 'freehand'),
   ]
 }

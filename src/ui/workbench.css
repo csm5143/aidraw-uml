@@ -744,6 +744,40 @@
   margin: 0;
   accent-color: var(--wb-focus);
 }
+.ink-choices {
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:5px;
+}
+.workspace-root .ink-choices button {
+  display:grid;
+  justify-items:center;
+  gap:1px;
+  padding:3px 0 5px;
+  border:1px solid var(--wb-control-line);
+  border-radius:7px;
+  background:transparent;
+  color:var(--wb-label);
+  line-height:16px;
+  font-size:12px;
+  cursor:pointer;
+}
+.ink-choices svg {width:min(100%,60px);height:23px}
+.workspace-root .ink-choices button:first-child {
+  grid-column:1/-1;
+  grid-auto-flow:column;
+  justify-content:center;
+  align-items:center;
+  gap:6px;
+  padding:1px;
+}
+.workspace-root .ink-choices button:hover,
+.workspace-root .ink-choices button[aria-pressed=true] {
+  background:var(--wb-active);
+  color:var(--wb-ink);
+  border-color:var(--wb-focus);
+}
+.ink-hint {font-size:11px;line-height:16px;color:var(--wb-quiet)}
 .ink-width-row > span {
   color: var(--wb-quiet);
   font-variant-numeric: tabular-nums;
@@ -768,6 +802,11 @@
   margin: 0;
   accent-color: var(--wb-focus);
 }
+.path-effects {display:grid;gap:10px;margin-top:12px;padding-top:12px;border-top:1px solid var(--wb-line)}
+.fx-heading {display:flex;align-items:center;justify-content:space-between}
+.fx-modes {display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
+.workspace-root .fx-modes button[aria-pressed=true] {background:var(--wb-active);color:var(--wb-ink);border-color:var(--wb-focus)}
+.fx-swatch {height:20px;border-radius:5px;border:1px solid var(--wb-control-line)}
 .canvas-host.canvas-freehand-mode:not(.canvas-middle-panning),
 .canvas-host.canvas-freehand-mode:not(.canvas-middle-panning) * {
   cursor: crosshair !important;
@@ -2463,6 +2502,16 @@
   width: var(--wb-header-control-height);
   height: var(--wb-header-control-height);
   border-radius: 8px;
+}
+.ai-chat-tools .ai-art-mode {
+  width: auto;
+  height: var(--wb-header-control-height);
+  padding: 0 8px;
+  gap: 5px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--wb-label);
+  white-space: nowrap;
 }
 @media (pointer: coarse) {
   .ai-chat-tools :is(.ai-attach, .ai-send) {

@@ -2,12 +2,14 @@
 
 <h1 align="center">AIdraw Studio</h1>
 
-<p align="center"><strong>An AI diagram workbench for coursework and capstone projects</strong><br>Turn prompts, documents, and reference images into editable UML, E-R, and data flow diagrams. Edit on the canvas or continue with an AI client over local MCP.</p>
+<p align="center"><strong>An open-source AI drawing workbench for coursework and capstone projects</strong><br>Turn prompts, documents, and reference images into editable UML, E-R and data flow diagrams, or flowcharts. Create vector illustrations on a free canvas or collaborate with an AI client over local MCP.</p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#local-mcp">Local MCP</a> ·
   <a href="#draw-with-ai">Draw with AI</a> ·
+  <a href="#free-drawing-and-image-tracing">Free drawing and image tracing</a> ·
+  <a href="#release-notes">Release notes</a> ·
   <a href="#diagram-types">Diagram types</a> ·
   <a href="LICENSE">MIT License</a>
 </p>
@@ -71,6 +73,29 @@ flowchart LR
 Open **设置 → 模型** (Settings → Model), select a provider, enter your API key, and click **测试并保存** (Test and save). Each preset fills in the endpoint and default model. Open the provider catalog and enter a model ID manually, or use **自定义接口** (Custom endpoint) for another Chat Completions-compatible service. You can drop PDF, DOCX, or Markdown files into the chat. Image references require a model that accepts image input.
 
 To reconnect a line, select it on the canvas and describe the new source or target. To draft a set from the same material, start with `请生成一整套 UML 图` (generate a complete UML diagram set), then list the required diagram types and what each should cover. Review the previews and save them as a group.
+
+## Free drawing and image tracing
+
+| Goal | How to start |
+| --- | --- |
+| Design an icon | Ask “Design a blue whale icon for a library management system.” Refine the preview, then save it to the free canvas. |
+| Map a workflow | Ask “Draw a flowchart for uploading a profile picture. If the format is invalid, return to file selection.” AIdraw uses connected flowchart symbols for the decision and loop. |
+| Convert an image into editable paths | Choose **更多操作 → 导入图片为矢量** (More actions → Import image as vectors). Select a PNG, JPEG, WebP, or path-based SVG up to 12 MB, then review the preview before importing. |
+| Recolor part of an illustration | After import, ask “Change only the blue hair to pink. Keep the eyes and clothes as they are.” Review the preview before applying the edit. |
+
+To choose the illustration tool explicitly, click **自由绘图** (Free drawing) in chat and describe the artwork in text. Image tracing runs locally in your browser without an API key. Clear outlines and distinct color regions usually produce paths that are easier to edit. Complex figures may need manual adjustments to proportions and details.
+
+AI refinement sends a canvas preview and close-ups to your configured model. AI recoloring sends the vector artwork and a region map. Choose a model that accepts image input for these operations.
+
+## Release notes
+
+### [v0.27.0](https://github.com/csm5143/aidraw-uml/releases/tag/v0.27.0)
+
+- **Editable vector paths.** Start from a prompt or trace an image in the browser. Change fills, strokes, and stacking order. Draw with leaf, ribbon, drop, and crescent brushes, then add gradients or offset shading.
+- **Automatic tool selection.** AIdraw recognizes requests for icons, avatars, and illustrations and uses diagram tools for workflows and system relationships. The AI can draw in layers, inspect close-ups, and refine local details.
+- **Review and edit in one conversation.** Ask about a selection, specify a node or connector to change, and refine the preview before applying it. Long chats prioritize the current task’s sources, rules, and edit history.
+- **Generate sets with the original figure numbers.** AIdraw processes up to eight figures per batch. It checks roles, required steps, branches, and loops against the source and confirmed rules, and can retry individual figures when it finds a discrepancy.
+- **UML and paper layouts.** Class diagrams distinguish domain classes from database tables and preserve member signatures, distinct associations between the same classes, and explicit multiplicities. You can edit association navigability. Layout improvements cover flowchart branches and loops, use case diagrams, sequence diagrams, and E-R diagrams.
 
 ### v0.26.0
 

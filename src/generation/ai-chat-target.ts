@@ -4,6 +4,7 @@ import { erDiagramPattern, erImageRedraw } from '../core/er'
 import { dfdDiagramPattern, requestedDfdLevel } from '../core/dfd'
 import { functionTreeNames } from './function-tree'
 import { flowchartNames } from '../core/flowchart'
+import { startsDrawingRequest } from './ai-diagram-intent'
 import { schematicNames } from './schematic'
 import { architectureNames } from './architecture'
 
@@ -41,7 +42,7 @@ export function targetChoiceIndex(prompt: string) {
 }
 
 export function shouldResolveChatScope(prompt: string, known: ChatDiagram[]) {
-  if (known.length < 2 || /^(?:请问|什么是|如何画|怎么画)|区别是什么/u.test(prompt.trim())) return false
+  if (known.length < 2 || startsDrawingRequest(prompt) || /^(?:请问|什么是|如何画|怎么画)|区别是什么/u.test(prompt.trim())) return false
   const named = known.filter(({ title }) => prompt.includes(title))
   return /(?:对照|比较|比一比|对不对得上|能对上吗|刚才那张|上一张|前面那张|另外那张|那两张|这两份|一起核对|分别看看)/u.test(prompt) ||
     (named.length > 0 && /修|改|调整|评审|看看|检查/u.test(prompt) && !/当前(?:图|画布)|选中/u.test(prompt))
@@ -118,6 +119,7 @@ export function compositeComponentReferenceRequest(
 export function chatTarget(prompt: string, diagrams: ChatDiagram[], active?: ChatDiagram) {
   const text = prompt.trim()
   if (
+    startsDrawingRequest(text) ||
     explicitlyWantsDfdReview(text) ||
     erImageRedraw(text) ||
     dfdDecompositionRequest(text, active) ||
